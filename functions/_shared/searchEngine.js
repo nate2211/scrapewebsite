@@ -35,23 +35,47 @@ function urlFor(base, params) {
     for (const [key, value] of Object.entries(params)) { if(Array.isArray(value)) for(const item of value) u.searchParams.append(key,String(item)); else u.searchParams.set(key, String(value)); }
     return u.href;
 }
-async function getJson(url, fetcher, headers = {}) {
-    const signal = AbortSignal.timeout(6500);
-    const r = await fetcher(url, {signal, redirect:'error', headers:{Accept:'application/json','User-Agent':'ScrapeWebsite/2.0 (public search aggregation)',...headers}});
-    if (!r.ok) throw new Error(`HTTP ${r.status}`);
-    if (!r.body) throw new Error('Empty provider response');
-    const reader = r.body.getReader();
-    let size = 0, text = ''; const decoder = new TextDecoder();
-    try {
-        while (true) { const {done,value} = await reader.read(); if (done) break; size += value.byteLength; if (size > 2_000_000) throw new Error('Provider response too large'); text += decoder.decode(value,{stream:true}); }
-        return JSON.parse(text + decoder.decode());
-    } finally { await reader.cancel().catch(()=>{}); }
+class ProviderError extends Error {
+    constructor(code,httpStatus){super(code);this.code=code;this.httpStatus=httpStatus;}
 }
-const list = x => Array.isArray(x) ? x : [];
+function discard(body){try{Promise.resolve(body?.cancel()).catch(()=>{});}catch{}}
+async function getJson(url, fetcher, headers = {}) {
+    // Workers compatibility dates before 2026-12-22 may reject redirect:"error"
+    // before any network request. Manual mode works without an opt-in flag.
+    let r, current = validatePublicUrl(url);
+    const originalOrigin = current.origin;
+    for(let hop=0;hop<=2;hop++) {
+        try {r=await fetcher(current.href,{redirect:'manual',headers:{Accept:'application/json','User-Agent':'ScrapeWebsite/2.2 (https://scrapewebsite.pages.dev/)',...headers}});}
+        catch(e){if(e instanceof ProviderError)throw e;throw new ProviderError('network_error');}
+        if(![301,302,303,307,308].includes(r.status))break;
+        const location=r.headers.get('location');discard(r.body);
+        if(!location||hop===2)throw new ProviderError('redirect_blocked',r.status);
+        try {
+            const next=validatePublicUrl(new URL(location,current).href);
+            // Prevent credential leakage, downgrades and redirects to other hosts.
+            if(next.protocol!=='https:'||next.origin!==originalOrigin)throw new Error();
+            current=next;
+        } catch {throw new ProviderError('redirect_blocked',r.status);}
+    }
+    if (!r.ok) {discard(r.body);throw new ProviderError(r.status===429?'rate_limited':r.status===401||r.status===403?'access_denied':'upstream_http',r.status);}
+    if (!r.body) throw new ProviderError('empty_response');
+    const reader=r.body.getReader();let size=0,text='';const decoder=new TextDecoder();
+    try {
+        while(true){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>2_000_000)throw new ProviderError('response_too_large');text+=decoder.decode(value,{stream:true});}
+        try {return JSON.parse(text+decoder.decode());}catch{throw new ProviderError('invalid_json');}
+    } finally {try{Promise.resolve(reader.cancel()).catch(()=>{});}catch{}}
+}
+const list=x=>{if(!Array.isArray(x))throw new ProviderError('unexpected_response');return x;};
 function result(title,url,description,date,extra={}) { return {title,url,description,publishedAt:date,...extra}; }
 function providers(env) {
     const p = [
-        {id:'wikipedia',label:'Wikipedia',category:'web',run:async(q,f)=>list((await getJson(urlFor('https://en.wikipedia.org/w/rest.php/v1/search/page',{q,limit:30}),f)).pages).map(x=>result(x.title,`https://en.wikipedia.org/wiki/${encodeURIComponent(x.key || x.title)}`,x.excerpt || x.description))},
+        {id:'wikipedia',label:'Wikipedia',category:'web',run:async(q,f)=>{
+            try {return list((await getJson(urlFor('https://en.wikipedia.org/w/rest.php/v1/search/page',{q,limit:30}),f)).pages).map(x=>result(x.title,`https://en.wikipedia.org/wiki/${encodeURIComponent(x.key || x.title)}`,x.excerpt || x.description));}
+            catch(e){if(e.code==='rate_limited'||e.code==='access_denied')throw e;
+                const d=await getJson(urlFor('https://en.wikipedia.org/w/api.php',{action:'query',list:'search',srsearch:q,srlimit:30,format:'json',formatversion:2}),f);
+                return list(d.query?.search).map(x=>result(x.title,`https://en.wikipedia.org/wiki/${encodeURIComponent(x.title.replace(/ /g,'_'))}`,x.snippet));}
+        }},
+        {id:'openlibrary',label:'Open Library',category:'web',run:async(q,f)=>list((await getJson(urlFor('https://openlibrary.org/search.json',{q,limit:25,fields:'key,title,author_name,first_publish_year'}),f)).docs).filter(x=>/^\/works\/OL[0-9]+W$/.test(x.key||'')).map(x=>result(x.title,`https://openlibrary.org${x.key}`,(Array.isArray(x.author_name)?x.author_name:[]).join(', '),x.first_publish_year?String(x.first_publish_year):null,{detail:'Book catalog'}))},
         {id:'crossref',label:'Crossref',category:'research',run:async(q,f)=>list((await getJson(urlFor('https://api.crossref.org/works',{query:q,rows:30,select:'DOI,title,abstract,published,container-title,URL'}),f)).message?.items).map(x=>result(x.title?.[0],x.URL || (x.DOI && `https://doi.org/${x.DOI}`),x.abstract || x['container-title']?.[0], x.published?.['date-parts']?.[0]?.map((v,i)=>i?String(v).padStart(2,'0'):v).join('-')))},
         {id:'github',label:'GitHub',category:'code',run:async(q,f)=>list((await getJson(urlFor('https://api.github.com/search/repositories',{q,per_page:30}),f,{Accept:'application/vnd.github+json'})).items).map(x=>result(x.full_name,x.html_url,x.description,null,{updatedAt:x.updated_at,detail:`${x.stargazers_count || 0} stars · ${x.language || 'Repository'}`}))},
         {id:'npm',label:'npm',category:'code',run:async(q,f)=>list((await getJson(urlFor('https://registry.npmjs.org/-/v1/search',{text:q,size:30}),f)).objects).map(({package:x})=>result(x?.name,x?.links?.npm,x?.description,null,{updatedAt:x?.date,detail:x?.version && `v${x.version}`}))},
@@ -105,14 +129,28 @@ export function rankResults(items, parsed, sort='relevance', since='') {
 export async function search({query,category='all',site='',sort='relevance',since='',env={},fetcher=fetch}) {
     const parsed=parseQuery(query,site);
     const selected=choose(providers(env),category);
-    const groups=await Promise.all(selected.map(async p=>{
-        const start=Date.now();
+    const groups=new Array(selected.length);
+    let next=0;
+    const deadline=Date.now()+13500;
+    // Keep fewer connections in flight than the platform's six-header limit.
+    async function worker(){while(next<selected.length){
+        const i=next++,p=selected[i],start=Date.now();
+        const controller=new AbortController();let timer;
+        const boundedFetch=async(url,init)=>{
+            if(controller.signal.aborted)throw new ProviderError('timeout');
+            return fetcher(url,{...init,signal:controller.signal});
+        };
         try {
+            const remaining=Math.min(6000,deadline-start);
+            if(remaining<=0)throw new ProviderError('timeout');
             const q=p.id==='searxng' ? `${query}${site ? ` site:${parsed.domains[parsed.domains.length-1]}` : ''}` : parsed.text;
-            const raw=await p.run(q,fetcher,category);
+            const timeout=new Promise((_,reject)=>{timer=setTimeout(()=>{controller.abort();reject(new ProviderError('timeout'));},remaining);});
+            const raw=await Promise.race([p.run(q,boundedFetch,category),timeout]);
             const results=raw.slice(0,60).map((x,i)=>normalize(x,p,i,category)).filter(Boolean);
-            return {results,status:{id:p.id,label:p.label,state:'ok',count:results.length,elapsedMs:Date.now()-start}};
-        } catch {return {results:[],status:{id:p.id,label:p.label,state:'unavailable',count:0,elapsedMs:Date.now()-start}};}
-    }));
+            groups[i]={results,status:{id:p.id,label:p.label,state:'ok',count:results.length,elapsedMs:Date.now()-start}};
+        } catch(e){groups[i]={results:[],status:{id:p.id,label:p.label,state:'unavailable',count:0,elapsedMs:Date.now()-start,reason:controller.signal.aborted?'timeout':e instanceof ProviderError?e.code:'provider_error',...(e instanceof ProviderError&&e.httpStatus?{httpStatus:e.httpStatus}:{})}};}
+        finally{clearTimeout(timer);}
+    }}
+    await Promise.all(Array.from({length:Math.min(5,selected.length)},worker));
     return {results:rankResults(groups.flatMap(x=>x.results),parsed,sort,since),sources:groups.map(x=>x.status),webCoverage:env.SEARXNG_URL?'configured metasearch':env.SEARCH_INDEX?'local index and public sources':'public source catalogs',parsed};
 }

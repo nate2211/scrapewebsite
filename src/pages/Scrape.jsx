@@ -303,8 +303,8 @@ function normalizeSearchResults(data) {
         ...result,
         ok: true,
         rank: result?.rank || index + 1,
-        source: result?.source || "brave",
-        sourceLabel: "Brave Search",
+        source: result?.source || "federated",
+        sourceLabel: result?.sourceLabel || "Federated Search",
         type: "search-result",
         hostname: result?.hostname || hostnameFromUrl(result?.url),
     }));
@@ -841,7 +841,7 @@ export default function Scrape() {
 
             if (pipeline.useSearch && searchQuery) {
                 updateStage("search", {
-                    label: "Brave seed search",
+                    label: "Federated seed search",
                     status: "running",
                     detail: `Finding up to ${settings.searchLimit} seed pages.`,
                 });
@@ -882,7 +882,7 @@ export default function Scrape() {
                 );
             } else if (pipeline.useSearch && cleanedQuery && !searchQuery) {
                 updateStage("search", {
-                    label: "Brave seed search",
+                    label: "Federated seed search",
                     status: "warning",
                     detail: "Skipped because the input contains only direct URLs.",
                 });
@@ -1153,7 +1153,7 @@ export default function Scrape() {
         <PageShell
             eyebrow="Enterprise source intelligence"
             title="Search, crawl, branch, scrape, retry, and inspect."
-            description="This page coordinates every scraper route: Brave seed search, recursive query crawling, batch extraction, single-page fallback, and local HTML analysis."
+            description="This page coordinates every scraper route: Federated seed search, recursive query crawling, batch extraction, single-page fallback, and local HTML analysis."
             actions={
                 <Stack direction="row" spacing={1}>
                     {loading && (
@@ -1506,7 +1506,7 @@ function PipelineControls({
                             }
                         />
                     }
-                    label={`Brave /api/search seed discovery${
+                    label={`Federated /api/search seed discovery${
                         hasSearchQuery ? "" : " (needs non-URL query text)"
                     }`}
                 />
@@ -1624,7 +1624,7 @@ function CrawlerControls({ settings, updateSetting, loading }) {
                 />
 
                 <NumberSlider
-                    label="Brave search seeds"
+                    label="Federated search seeds"
                     value={settings.searchLimit}
                     min={1}
                     max={20}

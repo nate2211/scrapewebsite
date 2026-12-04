@@ -21,7 +21,7 @@ Use the Pages dev URL, not the standalone React development server, to test Func
 | Category | Built-in source(s) |
 |---|---|
 | All | Wikipedia, Crossref, GitHub, npm, Hacker News, GDELT, Internet Archive, plus optional web sources |
-| Web | Wikipedia, optional local index and optional metasearch |
+| Web | Wikipedia, Open Library, optional local index and optional metasearch |
 | Research | Crossref |
 | Code | GitHub and npm |
 | News | Hacker News and GDELT |
@@ -65,7 +65,32 @@ Parameters: `query` (1–300 characters), `category` (`all`, `web`, `research`, 
 ## Production checklist
 
 - Configure Cloudflare WAF / rate limiting for `/api/search`, `/api/query-scrape`, `/api/scrape` and `/api/batch-scrape` before public launch. Apply access control to private or administrative APIs, including existing router/community endpoints. No WAF rule has been deployed by this archive.
-- The new search endpoint only queries fixed upstreams and an optional operator-configured endpoint, with 6.5-second per-provider fetch deadlines, 2 MB response caps, 8 KB request limits, and no automatic redirects.
+- The new search endpoint only queries fixed upstreams and an optional operator-configured endpoint, with 6-second per-provider deadlines and 13.5-second overall search budget, 2 MB response caps, 8 KB request limits, and no automatic redirects (at most two explicit same-origin HTTPS redirect hops).
 - Shared direct scraper validation now rejects IP literals, credentials, nonstandard ports and obvious internal hostnames; validates every redirect and caps redirect hops. DNS rebinding is not fully addressed by hostname checks; enforce network-level egress controls or restrict crawl targets to approved domains when operating publicly. Existing other legacy proxy endpoints have not undergone a full security audit.
 - The previous auto-loaded router request mirroring script and global request recorder are disabled for privacy. The legacy files and routes remain for compatibility, but are not enabled on page load. Search queries can appear in the address bar/browser history and are sent to selected upstreams; publish an appropriate privacy notice and review Cloudflare logging configuration. Remove obsolete provider secrets in the Pages dashboard; no paid search provider implementation is retained.
 - Test live provider responses, build output, real Cloudflare bindings, mobile layout, and rate limiting in staging before exposing traffic. The included backend tests use mocked responses, not live provider calls.
+
+## Search API v2.2.0 — Cloudflare 503 repair
+
+The previous implementation set `redirect: "error"` for every provider fetch. The configured compatibility date is 2026-06-22, before Cloudflare enables this mode by default on 2026-12-22. Without the opt-in flag, fetch may reject before contacting the provider. Version 2.2.0 uses `redirect: "manual"`, validates each hop, permits only same-origin HTTPS redirects, and blocks redirect loops. No change to the project's compatibility date or bindings is necessary.
+
+- Up to five concurrent providers, a six-second provider deadline, and a 13.5-second overall deadline.
+- Wikipedia Action API fallback; Open Library is an additional independent source.
+- Structured per-provider error reasons, request IDs and API version; HTTP 200 for partial success, HTTP 503 only when every selected provider fails. Real upstream outages are not disguised as successful searches.
+- GET `/api/search` reports `version: "2.2.0"`. Confirm this after redeployment, then test a POST.
+
+```bash
+npm ci
+npm run test:search
+npm run build
+npx wrangler pages deploy build --project-name scrapewebsite
+```
+
+From the project root, deploy both the static build and Pages Functions (the `functions/` directory must be present). For Git-connected builds use the repository root and output directory `build`. Keep existing secrets and bindings in Cloudflare.
+
+```bash
+curl -i https://scrapewebsite.pages.dev/api/search
+curl -i https://scrapewebsite.pages.dev/api/search -H 'Content-Type: application/json' --data '{"query":"RandomX","category":"code","limit":10}'
+```
+
+If a genuine outage remains, inspect `sources[].reason`, `sources[].httpStatus`, and `requestId` in the POST response and look for the corresponding request ID in Pages Functions logs. Search terms and secrets are not emitted in the failure logs. Tests use mocked network responses; production provider connectivity requires a staging or deployed smoke test. The returned archive excludes `.env`, `.git`, and IDE files.
