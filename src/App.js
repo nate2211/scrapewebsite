@@ -5,12 +5,8 @@ import { CssBaseline, ThemeProvider, createTheme } from "@mui/material";
 import { Layout } from "./components/components";
 import Search from "./pages/Search";
 import Scrape from "./pages/Scrape";
-<<<<<<< HEAD
-
-=======
 import Browser from "./pages/Browser";
 import { installRequestRecorder } from "./utils/requestRecorder";
->>>>>>> 020a4d247e665a9e9a59304877204fd41b797817
 
 export default function App() {
   const theme = useMemo(
