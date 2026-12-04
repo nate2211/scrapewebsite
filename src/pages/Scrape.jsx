@@ -1,9 +1,7 @@
-<<<<<<< HEAD
+
 import React, { useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-=======
 import React, { useMemo, useRef, useState } from "react";
->>>>>>> 020a4d247e665a9e9a59304877204fd41b797817
 import {
     AccountTreeRounded,
     ClearRounded,
