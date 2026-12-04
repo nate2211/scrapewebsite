@@ -53,7 +53,7 @@ export function Layout({ children }) {
 
     const links = [
         {
-            label: "Home",
+            label: "Search",
             path: "/",
             icon: <HomeRounded fontSize="small" />,
         },
@@ -69,7 +69,7 @@ export function Layout({ children }) {
             sx={{
                 minHeight: "100vh",
                 background:
-                    "radial-gradient(circle at 20% 0%, rgba(124, 58, 237, 0.25), transparent 34%), radial-gradient(circle at 80% 10%, rgba(34, 211, 238, 0.18), transparent 30%), #070a13",
+                    "radial-gradient(circle at 75% 0%, rgba(28, 120, 130, 0.14), transparent 38%), #0b1420",
                 color: "text.primary",
             }}
         >
@@ -99,8 +99,8 @@ export function Layout({ children }) {
                                     display: "grid",
                                     placeItems: "center",
                                     background:
-                                        "linear-gradient(135deg, rgba(124,58,237,1), rgba(34,211,238,0.9))",
-                                    boxShadow: "0 16px 40px rgba(124,58,237,0.34)",
+                                        "linear-gradient(135deg, #147b77, #43bcb0)",
+                                    boxShadow: "0 10px 24px rgba(30,130,120,0.22)",
                                 }}
                             >
                                 <HubRounded />
@@ -111,14 +111,14 @@ export function Layout({ children }) {
                                     ScrapeWebsite
                                 </Typography>
                                 <Typography variant="caption" color="text.secondary">
-                                    Request recorder + Cloudflare scrape interface
+                                    Search & public source intelligence
                                 </Typography>
                             </Box>
                         </Stack>
 
                         <Stack direction="row" spacing={1} flexWrap="wrap">
                             {links.map((link) => {
-                                const active = location.pathname === link.path;
+                                const active = location.pathname === link.path || (link.path === "/" && location.pathname === "/search");
 
                                 return (
                                     <Button

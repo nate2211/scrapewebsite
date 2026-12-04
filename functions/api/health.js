@@ -9,7 +9,7 @@ export async function onRequestGet() {
         ok: true,
         service: "ScrapeWebsite API",
         externalApiKeysRequired: false,
-        routes: ["/api/scrape", "/api/batch-scrape"],
+        routes: ["/api/search", "/api/query-scrape", "/api/scrape", "/api/batch-scrape"],
         timestamp: new Date().toISOString(),
     });
 }

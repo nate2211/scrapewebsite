@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import {
     AccountTreeRounded,
     ClearRounded,
@@ -37,7 +38,6 @@ import {
     GlassCard,
     LoadingBar,
     PageShell,
-    RecorderPanel,
     ScrapeResultCard,
 } from "../components/components";
 
@@ -101,7 +101,8 @@ function shortUrl(url, max = 92) {
 }
 
 export default function Scrape() {
-    const [query, setQuery] = useState("");
+    const [params] = useSearchParams();
+    const [query, setQuery] = useState(() => params.get("url") || "");
     const [mode, setMode] = useState("research");
     const [settings, setSettings] = useState(defaultSettings);
     const [loading, setLoading] = useState(false);
@@ -299,7 +300,7 @@ export default function Scrape() {
                             </Stack>
                         </GlassCard>
 
-                        <RecorderPanel compact />
+
                     </Stack>
                 </Grid>
 

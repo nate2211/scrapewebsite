@@ -1,11 +1,11 @@
-import React, { useEffect, useMemo } from "react";
+import React, { useMemo } from "react";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { CssBaseline, ThemeProvider, createTheme } from "@mui/material";
 
 import { Layout } from "./components/components";
-import Home from "./pages/Home";
+import Search from "./pages/Search";
 import Scrape from "./pages/Scrape";
-import { installRequestRecorder } from "./utils/requestRecorder";
+
 
 export default function App() {
   const theme = useMemo(
@@ -14,14 +14,14 @@ export default function App() {
             palette: {
               mode: "dark",
               background: {
-                default: "#070a13",
+                default: "#0b1420",
                 paper: "rgba(15, 23, 42, 0.88)",
               },
               primary: {
-                main: "#7c3aed",
+                main: "#148c85",
               },
               secondary: {
-                main: "#22d3ee",
+                main: "#67e8d0",
               },
               success: {
                 main: "#22c55e",
@@ -83,15 +83,6 @@ export default function App() {
       []
   );
 
-  useEffect(() => {
-    installRequestRecorder({
-      captureFetch: true,
-      captureXHR: true,
-      captureResourceTiming: true,
-      maxLogs: 500,
-    });
-  }, []);
-
   return (
       <ThemeProvider theme={theme}>
         <CssBaseline />
@@ -99,7 +90,8 @@ export default function App() {
         <BrowserRouter>
           <Layout>
             <Routes>
-              <Route path="/" element={<Home />} />
+              <Route path="/" element={<Search />} />
+              <Route path="/search" element={<Search />} />
               <Route path="/scrape" element={<Scrape />} />
               <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>

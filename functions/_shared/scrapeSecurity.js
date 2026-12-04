@@ -55,7 +55,9 @@ export function validatePublicUrl(rawUrl) {
         throw new Error("Only http and https URLs are allowed.");
     }
 
-    const hostname = parsed.hostname.toLowerCase();
+    const hostname = parsed.hostname.toLowerCase().replace(/\.$/, "");
+    if (parsed.username || parsed.password || (parsed.port && !["80", "443"].includes(parsed.port))) throw new Error("Credentials and nonstandard ports are blocked.");
+    if (/^\d+(?:\.\d+){3}$/.test(hostname) || hostname.includes(":") || !hostname.includes(".") || /\.(?:internal|local|localhost|lan|home|test|invalid|onion)$/.test(hostname)) throw new Error("IP literals and internal hostnames are blocked.");
 
     if (!hostname || hostname.length > 253) {
         throw new Error("Invalid hostname.");
@@ -86,9 +88,12 @@ export async function fetchLimited(url) {
     }, DEFAULT_TIMEOUT_MS);
 
     try {
-        const response = await fetch(url, {
+        let current = validatePublicUrl(url).href;
+        let response;
+        for (let i = 0; i <= 3; i++) {
+        response = await fetch(current, {
             method: "GET",
-            redirect: "follow",
+            redirect: "manual",
             signal: controller.signal,
             headers: {
                 "User-Agent": "ScrapeWebsiteBot/1.0",
@@ -98,12 +103,20 @@ export async function fetchLimited(url) {
             },
         });
 
+        if (![301,302,303,307,308].includes(response.status)) break;
+        const location = response.headers.get("location");
+        await response.body?.cancel();
+        if (!location || i === 3) throw new Error("Redirect limit exceeded or missing location.");
+        current = validatePublicUrl(new URL(location, current).href).href;
+        }
+        if (!response.ok) { await response.body?.cancel(); throw new Error(`HTTP ${response.status}`); }
         const contentType = response.headers.get("content-type") || "";
         const isTextLike = TEXT_CONTENT_TYPES.some((type) =>
             contentType.toLowerCase().includes(type)
         );
 
         if (!isTextLike) {
+            await response.body?.cancel();
             throw new Error(`Unsupported content type: ${contentType || "unknown"}`);
         }
 
@@ -133,6 +146,7 @@ export async function fetchLimited(url) {
 
             if (received > DEFAULT_MAX_BYTES) {
                 truncated = true;
+                await reader.cancel();
                 break;
             }
 
