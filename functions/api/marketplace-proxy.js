@@ -1,4 +1,4 @@
-// ScrapeWebsite marketplace proxy V34 — direct Mercari public search; V32 wire contract.
+// ScrapeWebsite marketplace proxy V35 — English Mercari public search; V32 wire contract.
 // Inlined from V32 sources. No external imports or runtime code generation.
 const __modules = {
 "api/marketplace-proxy.js": (exports, __load) => {
@@ -60,7 +60,7 @@ const BANDS = [[0, 15], [15, 25], [25, 40], [40, 60], [60, 100], [100, 150], [15
 const DISCOVERY = [...BANDS.map(([min, max]) => ({ min, max, sort: "" })), ...BANDS.map(([min, max]) => ({ min, max, sort: "newlyListed" }))];
 const reply = (body, status = 200) => Response.json(body, { status, headers: { "cache-control": "no-store", "x-content-type-options": "nosniff", "x-rml-market-search-version": VERSION } });
 async function GET(authorizedKey = "") {
-    return reply({ ok: true, version: VERSION, service: "scrapewebsite-marketplace-proxy", method: "POST", markets: analysis_js_1.MARKETPLACES, apiKeyRequired: false, configuration: { depopCursorFeed: Boolean(authorizedKey) }, example: { query: "Supreme T-shirt", markets: ["Depop", "Grailed"], page: 1, cursors: {}, seen: {} }, pagination: { pageBase: 1, maximumUpstreamPage: MAX_PAGE, mercariMaximumUpstreamPage: MERCARI_MAX_PAGE, mercariSource: "jp.mercari.com", mercariPagination: "public page_token", sourceCursor: "Return each source's nextCursor in cursors[market] on the next request." } });
+    return reply({ ok: true, version: VERSION, service: "scrapewebsite-marketplace-proxy", method: "POST", markets: analysis_js_1.MARKETPLACES, apiKeyRequired: false, configuration: { depopCursorFeed: Boolean(authorizedKey) }, example: { query: "Supreme T-shirt", markets: ["Depop", "Grailed"], page: 1, cursors: {}, seen: {} }, pagination: { pageBase: 1, maximumUpstreamPage: MAX_PAGE, mercariMaximumUpstreamPage: MERCARI_MAX_PAGE, mercariSource: "https://jp.mercari.com/en/search", mercariSort: "created_time", mercariOrder: "desc", mercariPagination: "public page_token", mercariRevision: "V35", sourceCursor: "Return each source's nextCursor in cursors[market] on the next request." } });
 }
 async function limitedText(response, limit = MAX_SOURCE) {
     if (!response.body)
@@ -159,12 +159,11 @@ async function runMarket(marketplace, query, page, cursor, seen, signal, authori
         const method = "numbered"; // Preserve the V32 response contract; upstream uses page_token.
         if (!Number.isInteger(actual) || actual < 1 || actual > MERCARI_MAX_PAGE)
             return finish([], "Configured Mercari browse limit reached; not a claim of catalog exhaustion.", {more:false, method, outcome:"limit"});
-        const url = new URL("https://jp.mercari.com/search");
-        url.searchParams.set("keyword", query);
-        if (actual > 1) url.searchParams.set("page_token", `v1:${actual - 1}`);
-        sourceUrl = url.href;
+        // Mercari English search uses page_token, not page or offset. Keep sort fixed.
+        const token = actual > 1 ? `v1:${actual - 1}` : null;
+        sourceUrl = `https://jp.mercari.com/en/search?keyword=${encodeURIComponent(query)}&order=desc${token ? `&page_token=${encodeURIComponent(token)}` : ""}&sort=created_time`;
         diagnostics.transport.push("mercari-direct-public-page");
-        diagnostics.paginationToken = url.searchParams.get("page_token");
+        diagnostics.paginationToken = token;
         try {
             const text = await read(sourceUrl);
             const parsed = (0, frontend_marketplaces_js_1.parseMercariDirectSource)(text, sourceUrl);
@@ -323,7 +322,7 @@ async function runMarket(marketplace, query, page, cursor, seen, signal, authori
         }
         const urls = (0, frontend_marketplaces_js_1.frontendMarketplaceUrls)(marketplace, query, actual - 1).filter(url => !ZEN.has(marketplace) || !url.includes("zenmarket.jp"));
         if (marketplace === "Mercari Japan" && actual === 1)
-            urls.push(`https://jp.mercari.com/search?keyword=${encodeURIComponent(query)}`);
+            urls.push(`https://jp.mercari.com/en/search?keyword=${encodeURIComponent(query)}&order=desc&sort=created_time`);
         // Mercari uses cursor-based native navigation; do not fabricate numbered direct URLs.
         let readable = cards.length > 0;
         let lastError;
@@ -441,8 +440,8 @@ exports.MARKETPLACE_INFO = {
         feeSummary: "$2.95 below $15; 20% at $15+",
     },
     "Mercari Japan": {
-        color: "#ff3158", tint: "#fff0f4", home: "https://jp.mercari.com/",
-        search: (query) => `https://jp.mercari.com/search?keyword=${encodeURIComponent(query)}`,
+        color: "#ff3158", tint: "#fff0f4", home: "https://jp.mercari.com/en/",
+        search: (query) => `https://jp.mercari.com/en/search?keyword=${encodeURIComponent(query)}&order=desc&sort=created_time`,
         feeSummary: "Japan source; landed-cost estimator includes shipping, FX, and customs reserve",
         sourcingOnly: true, origin: "Japan",
     },
@@ -1366,7 +1365,7 @@ function canonicalListingUrl(value, marketplace, base) {
             if (!directMercari && !zenMarketMercari)
                 return "";
             if (directMercari) {
-                parsed.pathname = path.replace(/^\/en(?=\/)/, "").replace(/\/$/, "");
+                parsed.pathname = "/en" + path.replace(/^\/en(?=\/)/, "").replace(/\/$/, "");
                 parsed.search = ""; parsed.hash = "";
             }
             else
@@ -1560,7 +1559,7 @@ function jsonPayloadsFromScript(content) {
             if (normalized[index] !== "{" && normalized[index] !== "[")
                 continue;
             const candidate = balancedJsonAt(normalized, index);
-            if (!candidate || !/(?:\/products\/|\/listings\/|\/listing\/|item\.rakuten|rakutenproduct|itemCode|productId|itemId)/i.test(candidate))
+            if (!candidate || !/(?:\/products\/|\/listings\/|\/listing\/|item\.rakuten|rakutenproduct|itemCode|productId|itemId|\/item\/m\d+|\/shops\/product\/|"id"\s*:\s*"m\d+"|ITEM_STATUS_)/i.test(candidate))
                 continue;
             tryParse(candidate);
             index += candidate.length - 1;
@@ -2028,13 +2027,13 @@ function parseMercariDirectSource(source, base) {
         const rawText = clean(body), label = clean(attr(m[1],"aria-label"));
         if (/売り切れ|売却済み|\bSOLD\s*OUT\b/i.test(`${rawText} ${label} ${attr(thumbTag,"status")} ${attr(thumbTag,"item-status")}`) || /(?:^|_)sold(?:_out)?$/i.test(attr(thumbTag,"status") || attr(thumbTag,"item-status"))) {sold.add(url);found.delete(url);continue;}
         const images = [...body.matchAll(/<img\b([^>]*)>/gi)];
-        const photo = [...images.map(img=>({tag:img[1],image:decode(attr(img[1],"data-src") || attr(img[1],"src") || attr(img[1],"srcset").trim().split(/\s+/)[0])})), {tag:thumbTag,image:decode(attr(thumbTag,"thumbnail") || attr(thumbTag,"image-url") || attr(thumbTag,"src"))}].find(img=>/^https:\/\//i.test(img.image) && !/placeholder|no[-_]?image|logo|avatar|sprite/i.test(img.image));
+        const photo = [...images.map(img=>({tag:img[1],image:decode(attr(img[1],"data-src") || attr(img[1],"data-srcset").trim().split(/\s+/)[0] || attr(img[1],"srcset").trim().split(/\s+/)[0] || attr(img[1],"src"))})), {tag:thumbTag,image:decode(attr(thumbTag,"thumbnail") || attr(thumbTag,"image-url") || attr(thumbTag,"thumbnail-url") || attr(thumbTag,"src"))}].find(img=>/^https:\/\//i.test(img.image) && !/placeholder|no[-_]?image|logo|avatar|sprite/i.test(img.image));
         if (!photo) continue;
         const priceTag = [...body.matchAll(/<[^>]+>/g)].find(tag => /(?:data-testid|itemprop)\s*=\s*["'](?:price|item-price)["']/i.test(tag[0]))?.[0] || "";
-        const explicitPrice = attr(thumbTag,"price") || attr(priceTag,"content") || attr(priceTag,"aria-label");
-        const amount = (/^[¥￥]?\s*[\d,]+$/.test(explicitPrice) ? explicitPrice.replace(/[^\d,]/g,"") : "") || (rawText.match(/[¥￥]\s*([\d,]+)/) || label.match(/[¥￥]\s*([\d,]+)/) || rawText.match(/([\d,]+)\s*円/) || [])[1];
+        const explicitPrice = decode(attr(thumbTag,"price") || attr(thumbTag,"item-price") || attr(priceTag,"content") || attr(priceTag,"aria-label") || attr(priceTag,"data-price"));
+        const amount = (/^(?:[¥￥]|JPY)?\s*[\d,]+$/.test(explicitPrice) ? explicitPrice.replace(/[^\d,]/g,"") : "") || (rawText.match(/(?:[¥￥]|JPY)\s*([\d,]+)/i) || label.match(/(?:[¥￥]|JPY)\s*([\d,]+)/i) || rawText.match(/([\d,]+)\s*(?:円|yen\b|JPY\b)/i) || [])[1];
         if (!amount) continue;
-        const title = clean(attr(thumbTag,"item-name") || attr(thumbTag,"name") || attr(photo.tag,"alt") || attr(m[1],"title") || label || rawText).replace(/^(?:\d+%OFF\s*)?(?:現在\s*)?[¥￥]\s*[\d,]+\s*/i, "").replace(/\s*[¥￥]\s*[\d,]+\s*$/, "").replace(/のサムネイル(?:画像)?$/, "").trim();
+        const title = clean(attr(thumbTag,"item-name") || attr(thumbTag,"itemName") || attr(thumbTag,"name") || attr(photo.tag,"alt") || attr(m[1],"title") || label || rawText).replace(/^(?:\d+%OFF\s*)?(?:現在\s*)?[¥￥]\s*[\d,]+\s*/i, "").replace(/\s*[¥￥]\s*[\d,]+\s*$/, "").replace(/のサムネイル(?:画像)?$/, "").replace(/(?:\s+(?:thumbnail(?: image)?|product image)|^(?:thumbnail(?: image)?|product image)\s+(?:of|for)\s+)/i, "").trim();
         if (title.length < 2) continue;
         add({title,url,image:photo.image,price:Number(amount.replace(/,/g,"")),currency:"JPY"},"html");
     }
@@ -2043,7 +2042,7 @@ function parseMercariDirectSource(source, base) {
         try { const u = new URL(decode(attr(m[0],"href")),base);const t=u.searchParams.get("page_token")||"";if(u.origin===current.origin && /^\/(?:en\/)?search\/?$/.test(u.pathname) && u.searchParams.get("keyword")===current.searchParams.get("keyword") && /^v1:\d+$/.test(t) && Number(t.slice(3))===offset+1)nextToken=t; } catch {}
     }
     for (const m of markup.matchAll(/<button\b([^>]*)>([\s\S]*?)<\/button\s*>/gi)) {
-        if (/(?:\sdisabled(?:\s|=|$)|aria-disabled\s*=\s*["']true["'])/i.test(m[1]) && /^(?:次へ|Next(?: page)?)$/i.test(clean(attr(m[1],"aria-label") || m[2]))) disabledNext = true;
+        if (/(?:\sdisabled(?:\s|=|$)|aria-disabled\s*=\s*["']true["'])/i.test(m[1]) && /^(?:次へ|Next(?: page)?|Go to next page)$/i.test(clean(attr(m[1],"aria-label") || m[2]))) disabledNext = true;
     }
     const explicitEmpty = /(?:該当する商品がありません|商品が見つかりませんでした|No items found|No matching items found)/i.test(clean(markup));
     return {cards:[...found.values()].slice(0,120),structuredCards,htmlCards,soldExcluded:sold.size,nextToken,end:!nextToken && (disabledNext || (found.size===0 && explicitEmpty))};
@@ -4252,7 +4251,7 @@ const CONFIG = {
         sort: "sort=new&order=desc",
         directSearch: (query, page) => page === 1 ? [
             `https://jp.mercari.com/en/search?keyword=${encodeURIComponent(query)}`,
-            `https://jp.mercari.com/search?keyword=${encodeURIComponent(query)}`,
+            `https://jp.mercari.com/en/search?keyword=${encodeURIComponent(query)}&order=desc&sort=created_time`,
         ] : [],
     },
     "JDirectItems Auction": {
