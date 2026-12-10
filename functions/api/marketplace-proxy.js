@@ -1,4 +1,4 @@
-// ScrapeWebsite marketplace proxy V37 — direct English Mercari + rendering diagnostics and split Flight recovery; V32 wire contract.
+// ScrapeWebsite marketplace proxy V38 — direct English Mercari + official international storefront adapter; V32 wire contract.
 // Inlined from V32 sources. No external imports or runtime code generation.
 const __modules = {
 "api/marketplace-proxy.js": (exports, __load) => {
@@ -70,7 +70,7 @@ const BANDS = [[0, 15], [15, 25], [25, 40], [40, 60], [60, 100], [100, 150], [15
 const DISCOVERY = [...BANDS.map(([min, max]) => ({ min, max, sort: "" })), ...BANDS.map(([min, max]) => ({ min, max, sort: "newlyListed" }))];
 const reply = (body, status = 200) => Response.json(body, { status, headers: { "cache-control": "no-store", "x-content-type-options": "nosniff", "x-rml-market-search-version": VERSION } });
 async function GET(authorizedKey = "", renderer = null, setup = {configured:false, missing:[]}) {
-    return reply({ ok: true, version: VERSION, service: "scrapewebsite-marketplace-proxy", method: "POST", markets: analysis_js_1.MARKETPLACES, apiKeyRequired: false, configuration: { depopCursorFeed: Boolean(authorizedKey), mercariBrowserRendering: Boolean(renderer), mercariRenderingSetup: setup }, example: { query: "Supreme T-shirt", markets: ["Depop", "Grailed"], page: 1, cursors: {}, seen: {} }, pagination: { pageBase: 1, maximumUpstreamPage: MAX_PAGE, mercariMaximumUpstreamPage: MERCARI_MAX_PAGE, mercariSource: "https://jp.mercari.com/en/search", mercariSort: "created_time", mercariOrder: "desc", mercariPagination: "public page_token", mercariRevision: "V37", sourceCursor: "Return each source's nextCursor in cursors[market] on the next request." } });
+    return reply({ ok: true, version: VERSION, service: "scrapewebsite-marketplace-proxy", method: "POST", markets: analysis_js_1.MARKETPLACES, apiKeyRequired: false, configuration: { depopCursorFeed: Boolean(authorizedKey), mercariBrowserRendering: Boolean(renderer), mercariRenderingSetup: setup }, example: { query: "Supreme T-shirt", markets: ["Depop", "Grailed"], page: 1, cursors: {}, seen: {} }, pagination: { pageBase: 1, maximumUpstreamPage: MAX_PAGE, mercariMaximumUpstreamPage: MERCARI_MAX_PAGE, mercariSource: "https://jp.mercari.com/en/search", mercariSort: "created_time", mercariOrder: "desc", mercariPagination: "public page_token", mercariRevision: "V38", mercariAlternateSource: "https://japan.us.mercari.com/en/search", mercariAlternatePagination: "opaque public pageToken", sourceCursor: "Return each source's nextCursor in cursors[market] on the next request." } });
 }
 async function limitedText(response, limit = MAX_SOURCE) {
     if (!response.body)
@@ -171,7 +171,7 @@ async function renderMercari(url, signal, renderer) {
     } finally {clearTimeout(timer);signal.removeEventListener("abort",abort);}
 }
 function mercariSourceStats(text) {
-    return { htmlBytes:new TextEncoder().encode(text).length, itemAnchorCount:[...text.matchAll(/<a\b[^>]*\bhref\s*=\s*["'][^"']*\/(?:item\/m\d+|shops\/product\/)/gi)].length,
+    return { htmlBytes:new TextEncoder().encode(text).length, itemAnchorCount:[...text.matchAll(/<a\b[^>]*\bhref\s*=\s*["'][^"']*\/(?:item\/m\d+|items\/[a-f0-9-]{36}|shops\/product\/)/gi)].length,
         imageTags:[...text.matchAll(/<img\b/gi)].length, scriptTags:[...text.matchAll(/<script\b/gi)].length, flightPushes:[...text.matchAll(/self\.__next_f\.push\(/g)].length, itemIdMentions:[...text.matchAll(/\bm\d{8,15}\b/g)].length };
 }
 function internalRequest(path, body, signal) { return new Request(`https://resalemasterlab.internal${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal }); }
@@ -181,6 +181,38 @@ function explicitNext(html) {
     if (/<link\b[^>]*\brel=["']next["']/i.test(html) || /<a\b[^>]*\brel=["']next["']/i.test(html))
         return true;
     return undefined;
+}
+// The international storefront has separate product UUIDs, USD prices and opaque
+// pageToken values. Read only public result tiles and public continuation links.
+function parseMercariGlobal(html, base) {
+    const attr = (tag,name) => tag.match(new RegExp(`(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`,"i"))?.slice(1).find(v=>v!==undefined)||"";
+    const decode = text => String(text||"").replace(/&(?:amp|quot|apos|nbsp|lt|gt);|&#(?:x[\da-f]+|\d+);/gi,m=>{
+        const map={"&amp;":"&","&quot;":'"',"&apos;":"'","&nbsp;":" ","&lt;":"<","&gt;":">"};
+        if(map[m.toLowerCase()])return map[m.toLowerCase()];const n=/^&#x/i.test(m)?parseInt(m.slice(3,-1),16):parseInt(m.slice(2,-1),10);return Number.isInteger(n)&&n>=0&&n<=0x10ffff?String.fromCodePoint(n):"";
+    });
+    const clean=text=>decode(String(text||"").replace(/<[^>]*>/g," ")).replace(/\s+/g," ").trim();
+    const markup=html.replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>|<style\b[^>]*>[\s\S]*?<\/style\s*>/gi,"");
+    const current=new URL(base), cards=new Map();let tiles=0,sold=0,nextToken=null;
+    for(const m of markup.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a\s*>/gi)) {
+        const href=decode(attr(m[1],"href"));let u;try{u=new URL(href,current)}catch{continue}
+        if(u.origin!==current.origin||u.username||u.password)continue;
+        if(u.pathname==="/en/search"&&u.searchParams.get("keyword")===current.searchParams.get("keyword")&&u.searchParams.get("sort")===current.searchParams.get("sort")&&/^(?:Load more|Next(?: page)?)$/i.test(clean(m[2]))){
+            const t=u.searchParams.get("pageToken");if(t&&/^[A-Za-z0-9+/_=-]{1,1800}$/.test(t)&&t!==current.searchParams.get("pageToken"))nextToken=t;
+        }
+        const id=u.pathname.match(/^\/en\/items\/([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$/i)?.[1];
+        if(!id||attr(m[1],"data-testid")!==`serp-item-tile-${id}`)continue;
+        tiles++;const text=clean(m[2]);
+        if(/\bsold\s*out\b|\bsold\s*$/i.test(text)){sold++;continue;}
+        const price=text.match(/\$\s*([\d,]+(?:\.\d{1,2})?)/);if(!price)continue;
+        const amount=Number(price[1].replace(/,/g,""));if(!Number.isFinite(amount)||amount<=0)continue;
+        const title=text.slice(0,price.index).trim();if(title.length<2||title.length>500)continue;
+        const img=[...m[2].matchAll(/<img\b([^>]*)>/gi)].map(x=>decode(attr(x[1],"src")||attr(x[1],"data-src"))).find(x=>{try{const v=new URL(x);return v.protocol==="https:"&&!v.username&&!v.password&&!v.port&&["static.mercdn.net","assets.mercari-shops-static.com"].includes(v.hostname);}catch{return false;}});
+        if(!img)continue;
+        const url=`${current.origin}/en/items/${id}`;
+        if(!cards.has(url))cards.set(url,{id:`Mercari Japan-${url}`,marketplace:"Mercari Japan",title,brand:"Unspecified",price:amount,shipping:0,condition:"Check listing",size:"Unknown",articleType:__load("_shared/resale-marketplace-v32/lib/apparel.js").inferApparelType(title,""),image:img,url,description:"Mercari international storefront displayed USD price; shipping and import costs not included.",live:true});
+    }
+    const end=tiles===0&&/\b(?:No items found|No matching items found|No results found)\b/i.test(clean(markup));
+    return {cards:[...cards.values()].slice(0,120),tiles,sold,nextToken,end};
 }
 async function runMarket(marketplace, query, page, cursor, seen, signal, authorizedKey, renderer, setup) {
     let sourceUrl = analysis_js_1.MARKETPLACE_INFO[marketplace].search(query);
@@ -197,7 +229,26 @@ async function runMarket(marketplace, query, page, cursor, seen, signal, authori
         return finish([], `${marketplace}: ${error instanceof Error ? error.message : "source unavailable"}. Retry the same continuation.`, { more: true, cursor: retryCursor, method, status: "unavailable", outcome: error instanceof UpstreamError && [401, 403, 429].includes(error.status) ? "blocked" : "unavailable" });
     };
     const read = async (url) => { diagnostics.attemptedUrls.push(url); const { text, status } = await publicText(url, signal); diagnostics.readableResponses++; diagnostics.httpStatuses.push(status); return text; };
+    const globalMercari = async (position, pageToken, retryCursor) => {
+        const method="cursor";
+        if(position>MERCARI_MAX_PAGE)return finish([],"Configured Mercari international browse limit reached.",{more:false,method,outcome:"limit"});
+        const url=new URL("https://japan.us.mercari.com/en/search");url.searchParams.set("keyword",query);url.searchParams.set("sort","1");if(pageToken)url.searchParams.set("pageToken",pageToken);
+        sourceUrl=url.toString();diagnostics.transport.push("mercari-global-public-page");diagnostics.attemptedUrls.push(sourceUrl);
+        try {
+            const raw=await publicText(sourceUrl,signal);diagnostics.readableResponses++;diagnostics.httpStatuses.push(raw.status);
+            const final=new URL(raw.finalUrl);if(final.origin!==url.origin||final.pathname!==url.pathname||final.searchParams.get("keyword")!==query||final.searchParams.get("sort")!=="1"||final.searchParams.get("pageToken")!==url.searchParams.get("pageToken"))throw new Error("Mercari international redirected away from requested search");
+            const parsed=parseMercariGlobal(raw.text,sourceUrl);const cards=parsed.cards;diagnostics.upstreamCards=cards.length;
+            diagnostics.mercariGlobal={...mercariSourceStats(raw.text),tiles:parsed.tiles,soldExcluded:parsed.sold,validatedCards:cards.length,observedNext:Boolean(parsed.nextToken),explicitEnd:parsed.end};
+            if(!cards.length&&!parsed.end&&!(parsed.sold>0&&parsed.nextToken))return fail(new Error("Mercari international storefront also returned no validated products; rendered page or authorized feed required"),method,retryCursor);
+            if(parsed.end)return finish(cards,"Mercari international storefront: explicit no results.",{more:false,method,outcome:"exhausted"});
+            const more=position<MERCARI_MAX_PAGE;
+            const freshCount=cards.filter(x=>!seen.has((0, market_browse_js_1.listingIdentity)(x))).length;
+            const next=parsed.nextToken?`global:${position+1}:${parsed.nextToken}`:retryCursor;
+            return finish(cards,`Mercari international storefront: ${freshCount} new products loaded (${cards.length} validated USD cards). ${parsed.nextToken?"Public Load more token found.":"No verified next link; retry retained."}`,{more,cursor:more?next:undefined,method,upstreamPage:position,observedCursor:Boolean(parsed.nextToken)});
+        }catch(error){return fail(error,method,retryCursor);}
+    };
     if (marketplace === "Mercari Japan") {
+        if(cursor?.startsWith("global:")){const [,n,t]=cursor.match(/^global:(\d+):([A-Za-z0-9+/_=-]{1,1800})$/)||[];return globalMercari(Number(n),t,cursor);}
         const actual = cursor?.startsWith("page:") ? Number(cursor.slice(5)) : page;
         const method = "numbered"; // Preserve the V32 response contract; upstream uses page_token.
         if (!Number.isInteger(actual) || actual < 1 || actual > MERCARI_MAX_PAGE)
@@ -229,6 +280,10 @@ async function runMarket(marketplace, query, page, cursor, seen, signal, authori
                 diagnostics.readableResponses++; diagnostics.render.httpStatus = rendered.status;
                 diagnostics.render = {...diagnostics.render,...mercariSourceStats(rendered.text)};
                 parsed = (0, frontend_marketplaces_js_1.parseMercariDirectSource)(rendered.text, sourceUrl);
+            }
+            if (actual === 1 && !renderer && !parsed.cards.length && !parsed.end && !parsed.soldExcluded) {
+                diagnostics.mercari = {structuredCards:parsed.structuredCards,htmlCards:parsed.htmlCards,soldExcluded:parsed.soldExcluded};
+                return await globalMercari(1,null,`page:${actual}`);
             }
             const cards = parsed.cards;
             diagnostics.upstreamCards = cards.length;
@@ -437,7 +492,7 @@ async function POST(request, authorizedKey = "", renderer = null, setup = {confi
     for (const market of selected) {
         const c = cursors[market];
         const ids = seen[market];
-        if (c !== undefined && (typeof c !== "string" || c.length > 2060 || !(market === "Depop" ? /^(provider:.+|discovery:\d+)$/ : /^page:\d+$/).test(c)))
+        if (c !== undefined && (typeof c !== "string" || c.length > 2060 || !(market === "Depop" ? /^(provider:.+|discovery:\d+)$/ : market === "Mercari Japan" ? /^(?:page:\d+|global:[1-9]\d{0,2}:[A-Za-z0-9+/_=-]{1,1800})$/ : /^page:\d+$/).test(c)))
             return reply({ ok: false, error: `Invalid cursor for ${market}` }, 400);
         if (ids !== undefined && (!Array.isArray(ids) || ids.length > 1200 || ids.some(x => typeof x !== "string" || x.length > 1500)))
             return reply({ ok: false, error: `Invalid seen identities for ${market}` }, 400);
