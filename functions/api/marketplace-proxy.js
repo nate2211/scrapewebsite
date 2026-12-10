@@ -1,4 +1,4 @@
-// ScrapeWebsite marketplace proxy V36 — direct English Mercari + opt-in server rendering; V32 wire contract.
+// ScrapeWebsite marketplace proxy V37 — direct English Mercari + rendering diagnostics and split Flight recovery; V32 wire contract.
 // Inlined from V32 sources. No external imports or runtime code generation.
 const __modules = {
 "api/marketplace-proxy.js": (exports, __load) => {
@@ -12,7 +12,15 @@ const SERVICE = 'scrapewebsite-marketplace-proxy';
 const json = (data, status = 200, headers = {}) => Response.json({ service: SERVICE, version: '3.2.0', ...data }, { status, headers: { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', ...headers } });
 const providerKey = env => env.MARKETPLACE_PROXY_TOKEN ? String(env.RML_DEPOP_AUTHORIZED_API_KEY || '').trim() : '';
 // Paid browser rendering is opt-in and restricted to authenticated proxy calls.
-const rendererConfig = env => env.MARKETPLACE_PROXY_TOKEN && env.MERCARI_RENDER_ENABLED === 'true' && /^[a-f0-9]{32}$/i.test(String(env.CF_BROWSER_ACCOUNT_ID || '')) && env.CF_BROWSER_API_TOKEN ? { account: String(env.CF_BROWSER_ACCOUNT_ID), token: String(env.CF_BROWSER_API_TOKEN) } : null;
+const rendererSetup = env => {
+    const missing = [];
+    if (String(env.MERCARI_RENDER_ENABLED || '').trim().toLowerCase() !== 'true') missing.push('MERCARI_RENDER_ENABLED=true');
+    if (!String(env.MARKETPLACE_PROXY_TOKEN || '').trim()) missing.push('MARKETPLACE_PROXY_TOKEN');
+    if (!/^[a-f0-9]{32}$/i.test(String(env.CF_BROWSER_ACCOUNT_ID || '').trim())) missing.push('CF_BROWSER_ACCOUNT_ID (32 hex characters)');
+    if (!String(env.CF_BROWSER_API_TOKEN || '').trim()) missing.push('CF_BROWSER_API_TOKEN');
+    return { configured: missing.length === 0, missing };
+};
+const rendererConfig = env => rendererSetup(env).configured ? { account: String(env.CF_BROWSER_ACCOUNT_ID).trim(), token: String(env.CF_BROWSER_API_TOKEN).trim() } : null;
 const authorized = (request, env) => !env.MARKETPLACE_PROXY_TOKEN || request.headers.get('Authorization') === `Bearer ${env.MARKETPLACE_PROXY_TOKEN}`;
 // Only trusted server clients should have the optional token. No arbitrary URL,
 // headers or cookies can be supplied to marketplace upstreams.
@@ -20,7 +28,7 @@ async function onRequestOptions() { return new Response(null, { status: 204, hea
 async function onRequestGet({ request, env = {} }) {
     if (!authorized(request, env))
         return json({ ok: false, error: 'Unauthorized' }, 401);
-    return (0, route_js_1.GET)(providerKey(env), rendererConfig(env));
+    return (0, route_js_1.GET)(providerKey(env), rendererConfig(env), rendererSetup(env));
 }
 async function onRequestPost({ request, env = {} }) {
     if (!authorized(request, env))
@@ -28,7 +36,7 @@ async function onRequestPost({ request, env = {} }) {
     if (!(request.headers.get('Content-Type') || '').toLowerCase().includes('application/json'))
         return json({ ok: false, error: 'Expected application/json' }, 415);
     try {
-        return await (0, route_js_1.POST)(request, providerKey(env), rendererConfig(env));
+        return await (0, route_js_1.POST)(request, providerKey(env), rendererConfig(env), rendererSetup(env));
     }
     catch {
         return json({ ok: false, state: 'internal_error', error: 'Marketplace proxy failed. Retry the same continuation.' }, 500);
@@ -61,8 +69,8 @@ const BANDS = [[0, 15], [15, 25], [25, 40], [40, 60], [60, 100], [100, 150], [15
 // are discovery partitions, never claimed to be the site's cursor pages.
 const DISCOVERY = [...BANDS.map(([min, max]) => ({ min, max, sort: "" })), ...BANDS.map(([min, max]) => ({ min, max, sort: "newlyListed" }))];
 const reply = (body, status = 200) => Response.json(body, { status, headers: { "cache-control": "no-store", "x-content-type-options": "nosniff", "x-rml-market-search-version": VERSION } });
-async function GET(authorizedKey = "", renderer = null) {
-    return reply({ ok: true, version: VERSION, service: "scrapewebsite-marketplace-proxy", method: "POST", markets: analysis_js_1.MARKETPLACES, apiKeyRequired: false, configuration: { depopCursorFeed: Boolean(authorizedKey), mercariBrowserRendering: Boolean(renderer) }, example: { query: "Supreme T-shirt", markets: ["Depop", "Grailed"], page: 1, cursors: {}, seen: {} }, pagination: { pageBase: 1, maximumUpstreamPage: MAX_PAGE, mercariMaximumUpstreamPage: MERCARI_MAX_PAGE, mercariSource: "https://jp.mercari.com/en/search", mercariSort: "created_time", mercariOrder: "desc", mercariPagination: "public page_token", mercariRevision: "V36", sourceCursor: "Return each source's nextCursor in cursors[market] on the next request." } });
+async function GET(authorizedKey = "", renderer = null, setup = {configured:false, missing:[]}) {
+    return reply({ ok: true, version: VERSION, service: "scrapewebsite-marketplace-proxy", method: "POST", markets: analysis_js_1.MARKETPLACES, apiKeyRequired: false, configuration: { depopCursorFeed: Boolean(authorizedKey), mercariBrowserRendering: Boolean(renderer), mercariRenderingSetup: setup }, example: { query: "Supreme T-shirt", markets: ["Depop", "Grailed"], page: 1, cursors: {}, seen: {} }, pagination: { pageBase: 1, maximumUpstreamPage: MAX_PAGE, mercariMaximumUpstreamPage: MERCARI_MAX_PAGE, mercariSource: "https://jp.mercari.com/en/search", mercariSort: "created_time", mercariOrder: "desc", mercariPagination: "public page_token", mercariRevision: "V37", sourceCursor: "Return each source's nextCursor in cursors[market] on the next request." } });
 }
 async function limitedText(response, limit = MAX_SOURCE) {
     if (!response.body)
@@ -164,7 +172,7 @@ async function renderMercari(url, signal, renderer) {
 }
 function mercariSourceStats(text) {
     return { htmlBytes:new TextEncoder().encode(text).length, itemAnchorCount:[...text.matchAll(/<a\b[^>]*\bhref\s*=\s*["'][^"']*\/(?:item\/m\d+|shops\/product\/)/gi)].length,
-        imageTags:[...text.matchAll(/<img\b/gi)].length, scriptTags:[...text.matchAll(/<script\b/gi)].length };
+        imageTags:[...text.matchAll(/<img\b/gi)].length, scriptTags:[...text.matchAll(/<script\b/gi)].length, flightPushes:[...text.matchAll(/self\.__next_f\.push\(/g)].length, itemIdMentions:[...text.matchAll(/\bm\d{8,15}\b/g)].length };
 }
 function internalRequest(path, body, signal) { return new Request(`https://resalemasterlab.internal${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal }); }
 function asObject(value) { return value && typeof value === "object" && !Array.isArray(value) ? value : {}; }
@@ -174,7 +182,7 @@ function explicitNext(html) {
         return true;
     return undefined;
 }
-async function runMarket(marketplace, query, page, cursor, seen, signal, authorizedKey, renderer) {
+async function runMarket(marketplace, query, page, cursor, seen, signal, authorizedKey, renderer, setup) {
     let sourceUrl = analysis_js_1.MARKETPLACE_INFO[marketplace].search(query);
     const diagnostics = { transport: [], attemptedUrls: [], readableResponses: 0, readerFallbackUsed: false, hydratedListings: 0, upstreamCards: 0, ignoredFilterResponses: 0, httpStatuses: [] };
     const finish = (cards, message, opts) => {
@@ -208,11 +216,16 @@ async function runMarket(marketplace, query, page, cursor, seen, signal, authori
             const target = new URL(sourceUrl);
             if (final.pathname !== target.pathname || final.searchParams.get("keyword") !== target.searchParams.get("keyword") || final.searchParams.get("page_token") !== target.searchParams.get("page_token")) throw new Error("Mercari redirected away from the requested search page");
             let parsed = (0, frontend_marketplaces_js_1.parseMercariDirectSource)(raw.text, sourceUrl);
-            diagnostics.render = { configured:Boolean(renderer), attempted:false };
+            diagnostics.render = { configured:Boolean(renderer), attempted:false, missing:setup?.missing || [] };
             if (!parsed.cards.length && !parsed.end && !parsed.soldExcluded && renderer) {
                 diagnostics.render.attempted = true;
                 diagnostics.transport.push("cloudflare-browser-run");
-                const rendered = await renderMercari(sourceUrl, signal, renderer);
+                let rendered;
+                try { rendered = await renderMercari(sourceUrl, signal, renderer); }
+                catch (error) {
+                    diagnostics.render.error = error instanceof UpstreamError ? `HTTP ${error.status}` : error?.name === "AbortError" ? "timeout or cancelled" : "render failed or invalid response";
+                    throw error;
+                }
                 diagnostics.readableResponses++; diagnostics.render.httpStatus = rendered.status;
                 diagnostics.render = {...diagnostics.render,...mercariSourceStats(rendered.text)};
                 parsed = (0, frontend_marketplaces_js_1.parseMercariDirectSource)(rendered.text, sourceUrl);
@@ -221,7 +234,7 @@ async function runMarket(marketplace, query, page, cursor, seen, signal, authori
             diagnostics.upstreamCards = cards.length;
             diagnostics.mercari = { structuredCards:parsed.structuredCards, htmlCards:parsed.htmlCards, soldExcluded:parsed.soldExcluded, nextToken:parsed.nextToken, explicitEnd:parsed.end, continuationEvidence:parsed.nextToken ? "public-next-link" : parsed.end ? "explicit-end" : "candidate-page-token" };
             if (!cards.length && !parsed.end && !(parsed.soldExcluded > 0 && parsed.nextToken))
-                return fail(new Error(renderer ? "Mercari returned no validated cards even after server rendering" : "Mercari returned no validated public cards. Configure optional server rendering if marketplace access permits"), method, `page:${actual}`);
+                return fail(new Error(renderer ? "Mercari returned no validated cards even after server rendering" : `Mercari returned no validated public cards; server rendering disabled. Missing or invalid configuration: ${(setup?.missing || []).join(", ") || "unknown"}`), method, `page:${actual}`);
             if (parsed.end && !parsed.nextToken)
                 return finish(cards, `Mercari public page ${actual}: ${cards.length} validated cards; explicit end signal.`, {more:false,method,upstreamPage:actual,outcome:cards.length ? undefined : "exhausted"});
             const nextPage = parsed.nextToken ? Number(parsed.nextToken.split(":")[1])+1 : actual+1;
@@ -401,7 +414,7 @@ async function runMarket(marketplace, query, page, cursor, seen, signal, authori
         return fail(error, "numbered", `page:${actual}`);
     }
 }
-async function POST(request, authorizedKey = "", renderer = null) {
+async function POST(request, authorizedKey = "", renderer = null, setup = {configured:false, missing:[]}) {
     const start = Date.now();
     let body;
     try {
@@ -432,7 +445,7 @@ async function POST(request, authorizedKey = "", renderer = null) {
     const sources = [];
     // No unbounded fan-out. Each adapter has its own request and source limits.
     for (let i = 0; i < selected.length; i += 2) {
-        const batch = await Promise.all(selected.slice(i, i + 2).map(market => runMarket(market, query, page, cursors[market], new Set((seen[market] || [])), request.signal, authorizedKey, renderer)));
+        const batch = await Promise.all(selected.slice(i, i + 2).map(market => runMarket(market, query, page, cursors[market], new Set((seen[market] || [])), request.signal, authorizedKey, renderer, setup)));
         sources.push(...batch);
     }
     const results = (0, market_browse_js_1.uniqueBrowseListings)(sources.flatMap(s => s.listings));
@@ -2056,9 +2069,24 @@ function parseMercariDirectSource(source, base) {
     };
     const payload = value => walkJson(value, record => add(record,"structured"));
     try { payload(JSON.parse(source)); } catch {}
+    const flightChunks = [];
+    let flightSize = 0;
     for (const m of source.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script\s*>/gi)) {
         if (m[1].length > 5_000_000) continue;
         for (const value of jsonPayloadsFromScript(m[1])) payload(value);
+        for (const f of m[1].matchAll(/self\.__next_f\.push\(\[1,\s*("(?:\\.|[^"\\])*")\s*\]\)/g)) {
+            try { const chunk = JSON.parse(f[1]); if (flightSize + chunk.length <= 5_000_000) { flightChunks.push(chunk); flightSize += chunk.length; } } catch {}
+        }
+    }
+    // React can split a single serialized JSON record across script tags.
+    // Only inspect complete JSON lines; never execute any script.
+    if (!found.size && flightChunks.length > 1) {
+        const stream = flightChunks.join("");
+        for (const line of stream.split("\n")) {
+            const row = line.match(/^[0-9a-f]+:(.*)$/i);
+            if (!row || !/^[{[]/.test(row[1].trim())) continue;
+            try { payload(JSON.parse(row[1])); } catch {}
+        }
     }
     const markup = source.replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>|<style\b[^>]*>[\s\S]*?<\/style\s*>/gi, "");
     const current = new URL(base), offset = Number(current.searchParams.get("page_token")?.split(":")[1] || 0);
