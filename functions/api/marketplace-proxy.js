@@ -1,4 +1,4 @@
-// ScrapeWebsite marketplace proxy V39 — direct English Mercari + official international storefront adapter; V32 wire contract.
+// ScrapeWebsite marketplace proxy V40 — direct English Mercari + official international storefront adapter; V32 wire contract.
 // Inlined from V32 sources. No external imports or runtime code generation.
 const __modules = {
 "api/marketplace-proxy.js": (exports, __load) => {
@@ -21,6 +21,7 @@ const rendererSetup = env => {
     return { configured: missing.length === 0, missing };
 };
 const rendererConfig = env => rendererSetup(env).configured ? { account: String(env.CF_BROWSER_ACCOUNT_ID).trim(), token: String(env.CF_BROWSER_API_TOKEN).trim() } : null;
+const rakutenConfig = env => env.MARKETPLACE_PROXY_TOKEN && env.RAKUTEN_APPLICATION_ID && env.RAKUTEN_ACCESS_KEY ? {appId:String(env.RAKUTEN_APPLICATION_ID).trim(),key:String(env.RAKUTEN_ACCESS_KEY).trim()} : null;
 const authorized = (request, env) => !env.MARKETPLACE_PROXY_TOKEN || request.headers.get('Authorization') === `Bearer ${env.MARKETPLACE_PROXY_TOKEN}`;
 // Only trusted server clients should have the optional token. No arbitrary URL,
 // headers or cookies can be supplied to marketplace upstreams.
@@ -28,7 +29,7 @@ async function onRequestOptions() { return new Response(null, { status: 204, hea
 async function onRequestGet({ request, env = {} }) {
     if (!authorized(request, env))
         return json({ ok: false, error: 'Unauthorized' }, 401);
-    return (0, route_js_1.GET)(providerKey(env), rendererConfig(env), rendererSetup(env));
+    return (0, route_js_1.GET)(providerKey(env), rendererConfig(env), rendererSetup(env), rakutenConfig(env));
 }
 async function onRequestPost({ request, env = {} }) {
     if (!authorized(request, env))
@@ -36,7 +37,7 @@ async function onRequestPost({ request, env = {} }) {
     if (!(request.headers.get('Content-Type') || '').toLowerCase().includes('application/json'))
         return json({ ok: false, error: 'Expected application/json' }, 415);
     try {
-        return await (0, route_js_1.POST)(request, providerKey(env), rendererConfig(env), rendererSetup(env));
+        return await (0, route_js_1.POST)(request, providerKey(env), rendererConfig(env), rendererSetup(env), rakutenConfig(env));
     }
     catch {
         return json({ ok: false, state: 'internal_error', error: 'Marketplace proxy failed. Retry the same continuation.' }, 500);
@@ -60,17 +61,18 @@ exports.runtime = "edge";
 exports.dynamic = "force-dynamic";
 const VERSION = "3.2.0";
 const MAX_PAGE = 20;
+const RAKUTEN_MAX_PAGE = 100;
 const MERCARI_MAX_PAGE = 90;
 const MAX_BODY = 512_000;
 const MAX_SOURCE = 5_500_000;
-const ZEN = new Set([ "JDirectItems Auction", "Rakuten", "Rakuten Rakuma"]);
+const ZEN = new Set([ "JDirectItems Auction", "Rakuten Rakuma"]);
 const BANDS = [[0, 15], [15, 25], [25, 40], [40, 60], [60, 100], [100, 150], [150, 250], [250, 500], [500, 1000], [1000, 100000]];
 // One separate public search per range, then a different public sort. These
 // are discovery partitions, never claimed to be the site's cursor pages.
 const DISCOVERY = [...BANDS.map(([min, max]) => ({ min, max, sort: "" })), ...BANDS.map(([min, max]) => ({ min, max, sort: "newlyListed" }))];
 const reply = (body, status = 200) => Response.json(body, { status, headers: { "cache-control": "no-store", "x-content-type-options": "nosniff", "x-rml-market-search-version": VERSION } });
-async function GET(authorizedKey = "", renderer = null, setup = {configured:false, missing:[]}) {
-    return reply({ ok: true, version: VERSION, service: "scrapewebsite-marketplace-proxy", method: "POST", markets: analysis_js_1.MARKETPLACES, apiKeyRequired: false, configuration: { depopCursorFeed: Boolean(authorizedKey), mercariBrowserRendering: Boolean(renderer), mercariRenderingSetup: setup }, example: { query: "Supreme T-shirt", markets: ["Depop", "Grailed"], page: 1, cursors: {}, seen: {} }, pagination: { pageBase: 1, maximumUpstreamPage: MAX_PAGE, mercariMaximumUpstreamPage: MERCARI_MAX_PAGE, mercariSource: "https://jp.mercari.com/en/search", mercariSort: "created_time", mercariOrder: "desc", mercariPagination: "public page_token", mercariRevision: "V38", mercariAlternateSource: "https://japan.us.mercari.com/en/search", mercariAlternatePagination: "opaque public pageToken", rakumaImageRevision: "V39", sourceCursor: "Return each source's nextCursor in cursors[market] on the next request." } });
+async function GET(authorizedKey = "", renderer = null, setup = {configured:false, missing:[]}, rakuten = null) {
+    return reply({ ok: true, version: VERSION, service: "scrapewebsite-marketplace-proxy", method: "POST", markets: analysis_js_1.MARKETPLACES, apiKeyRequired: false, configuration: { depopCursorFeed: Boolean(authorizedKey), mercariBrowserRendering: Boolean(renderer), mercariRenderingSetup: setup, rakutenOfficialApi: Boolean(rakuten) }, example: { query: "Supreme T-shirt", markets: ["Depop", "Grailed"], page: 1, cursors: {}, seen: {} }, pagination: { pageBase: 1, maximumUpstreamPage: MAX_PAGE, mercariMaximumUpstreamPage: MERCARI_MAX_PAGE, mercariSource: "https://jp.mercari.com/en/search", mercariSort: "created_time", mercariOrder: "desc", mercariPagination: "public page_token", mercariRevision: "V38", mercariAlternateSource: "https://japan.us.mercari.com/en/search", mercariAlternatePagination: "opaque public pageToken", rakumaImageRevision: "V39", rakutenRevision: "V40", rakutenMaximumUpstreamPage: RAKUTEN_MAX_PAGE, rakutenSource: "https://search.rakuten.co.jp/search/mall/", sourceCursor: "Return each source's nextCursor in cursors[market] on the next request." } });
 }
 async function limitedText(response, limit = MAX_SOURCE) {
     if (!response.body)
@@ -214,7 +216,92 @@ function parseMercariGlobal(html, base) {
     const end=tiles===0&&/\b(?:No items found|No matching items found|No results found)\b/i.test(clean(markup));
     return {cards:[...cards.values()].slice(0,120),tiles,sold,nextToken,end};
 }
-async function runMarket(marketplace, query, page, cursor, seen, signal, authorizedKey, renderer, setup) {
+// Dedicated Ichiba search parser. Only exact item URLs and product-local evidence.
+function rakutenItemUrl(value, base) {
+    try {
+        const u=new URL(String(value||'').replaceAll('&amp;','&'),base);
+        if(u.origin!=='https://item.rakuten.co.jp'||u.username||u.password||!/^\/[a-z0-9_-]+\/[a-z0-9_.-]+\/?$/i.test(u.pathname))return '';
+        const [shop,item]=u.pathname.split('/').filter(Boolean);
+        if(/^(?:category|shop|search|ranking|review|info|about|guide|company|cart|index|contact|top|sale|event|coupon)(?:[._-]|$)/i.test(item)||/\.html?$/i.test(item)||/^c\d{8,}$/i.test(item))return '';
+        return `https://item.rakuten.co.jp/${shop}/${item}/`;
+    }catch{return '';}
+}
+function rakutenPhoto(value, base) {
+    try{const u=new URL(String(value||'').replaceAll('&amp;','&'),base);if(u.protocol!=='https:'||u.username||u.password||u.port||!['image.rakuten.co.jp','thumbnail.image.rakuten.co.jp','tshop.r10s.jp'].includes(u.hostname)||/logo|placeholder|no[-_]?image|banner|icon|sprite|badge|tracking|pixel|coupon|ranking/i.test(u.pathname)||!/(?:\.(?:jpe?g|png|webp|gif|avif)$|\/cabinet\/)/i.test(u.pathname))return '';return u.href;}catch{return '';}
+}
+function rakutenCard(title,url,image,amount,availability='') {
+    title=String(title||'').trim();amount=Number(amount);
+    if(!url||!image||title.length<3||title.length>1000||!Number.isFinite(amount)||amount<=0||/^(?:楽天市場|楽天|Rakuten|商品一覧|ショップ|ランキング|クーポン|もっと詳しく|送料無料|Shop|View all|See more)(?:\s*[:：]?\s*)$/i.test(title)||/^(?:0|false|sold_out|outofstock|discontinued|https?:\/\/schema.org\/(?:OutOfStock|Discontinued))$/i.test(String(availability)))return null;
+    return {id:`Rakuten-${url}`,marketplace:'Rakuten',title,brand:'Unspecified',price:amount/155,shipping:0,condition:'Check listing',size:'Unknown',articleType:__load('_shared/resale-marketplace-v32/lib/apparel.js').inferApparelType(title,''),image,url,description:`Original price ${amount.toLocaleString('en-US')} JPY; displayed USD value is an estimate.`,live:true};
+}
+function rakutenRecords(payload, base) {
+    const rows=[];
+    const walk=(v,depth=0)=>{if(!v||typeof v!=='object'||depth>18||rows.length>=500)return;if(Array.isArray(v)){for(const x of v)walk(x,depth+1);return;}
+        const type=String(v['@type']||'');const native=typeof v.itemName==='string'&&typeof v.itemCode==='string'&&typeof v.itemUrl==='string';
+        if(native||type==='Product'){
+            const offer=Array.isArray(v.offers)?v.offers[0]:v.offers||{};
+            const url=rakutenItemUrl(native?v.itemUrl:(v.url||offer.url),base);
+            const images=native?[...(Array.isArray(v.mediumImageUrls)?v.mediumImageUrls:[]),...(Array.isArray(v.smallImageUrls)?v.smallImageUrls:[])]:Array.isArray(v.image)?v.image:[v.image];
+            const image=images.map(x=>rakutenPhoto(typeof x==='string'?x:x?.imageUrl||x?.url||x?.contentUrl,base)).find(Boolean);
+            const amount=native?v.itemPrice:offer.price;const currency=native?'JPY':offer.priceCurrency;
+            const shop=url&&new URL(url).pathname.split('/')[1];
+            if(currency==='JPY'&&(!native||v.itemCode.split(':')[0]===shop)){const card=rakutenCard(native?v.itemName:v.name,url,image,amount,native?v.availability:offer.availability);if(card)rows.push(card);}
+            return;
+        }
+        for(const x of Object.values(v))walk(x,depth+1);
+    };walk(payload);return rows;
+}
+function parseRakutenPage(html,base){
+    const attr=(tag,k)=>tag.match(new RegExp(`(?:^|\\s)${k}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`,'i'))?.slice(1).find(v=>v!==undefined)||'';
+    const decode=s=>String(s||'').replace(/&(?:amp|quot|apos|nbsp|lt|gt);|&#(?:x[\da-f]+|\d+);/gi,m=>{const a={'&amp;':'&','&quot;':'"','&apos;':"'",'&nbsp;':' ','&lt;':'<','&gt;':'>'};if(a[m.toLowerCase()])return a[m.toLowerCase()];const n=/^&#x/i.test(m)?parseInt(m.slice(3,-1),16):parseInt(m.slice(2,-1),10);return n>=0&&n<=0x10ffff?String.fromCodePoint(n):'';});
+    const clean=s=>decode(String(s||'').replace(/<[^>]*>/g,' ')).replace(/\s+/g,' ').trim();
+    const cards=new Map();const add=x=>{if(x&&!cards.has(x.url))cards.set(x.url,x);};
+    // Read only explicit product schemas / native item records, not arbitrary links or ads.
+    try{rakutenRecords(JSON.parse(html),base).forEach(add);}catch{}
+    for(const script of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)){
+        if(script[2].length>3_000_000)continue;
+        if(!/json/i.test(attr(script[1],'type'))&&!/(?:__NEXT_DATA__|itemCode|itemListElement)/.test(script[2]))continue;
+        try{rakutenRecords(JSON.parse(script[2]),base).forEach(add);}catch{const match=script[2].match(/^\s*(?:window\.)?(?:__INITIAL_STATE__|__NEXT_DATA__|__PRELOADED_STATE__)\s*=\s*([\s\S]+?)\s*;?\s*$/);if(match)try{rakutenRecords(JSON.parse(match[1]),base).forEach(add);}catch{}}
+    }
+    const structured=cards.size;
+    const markup=html.replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>|<style\b[^>]*>[\s\S]*?<\/style\s*>/gi,'');
+    const stack=[],ranges=[];let scanned=0;
+    for(const m of markup.matchAll(/<\/?(?:div|article|li)\b[^>]*>/gi)){
+        if(++scanned>80000)break;
+        const tag=m[0].match(/^<\/?(div|article|li)/i)[1].toLowerCase();
+        if(!m[0].startsWith('</')){const cls=attr(m[0],'class')+' '+attr(m[0],'data-testid');stack.push({tag,start:m.index,card:/(?:^|\s)(?:searchresultitem|search-result-item|s-item|item-card|product-card|product-tile|search-item)(?:\s|$)/i.test(cls)||tag==='article'});}
+        else{let i=stack.length-1;while(i>=0&&stack[i].tag!==tag)i--;if(i<0)continue;const entry=stack[i];stack.length=i;const end=m.index+m[0].length;if(entry.card&&end-entry.start<=100000)ranges.push({start:entry.start,end});}
+    }
+    let rejected=0;
+    for(const r of ranges.sort((a,b)=>(a.end-a.start)-(b.end-b.start))){
+        const block=markup.slice(r.start,r.end);const anchors=[...block.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a\s*>/gi)];
+        const links=anchors.map(a=>({a,url:rakutenItemUrl(decode(attr(a[1],'href')),base)})).filter(x=>x.url);
+        const unique=new Set(links.map(x=>x.url));if(unique.size!==1){rejected++;continue;}
+        const url=links[0].url;if(cards.has(url))continue;
+        if(/(?:売り切れ|在庫切れ|販売終了|販売期間前|sold\s*out|out of stock)/i.test(clean(block))){rejected++;continue;}
+        // A real item title must be linked to this very item; never use a banner alt or shop label.
+        const titles=links.map(({a})=>clean(attr(a[1],'title')||a[2])).filter(x=>x.length>=3&&!/^(?:商品詳細|商品を見る|もっと詳しく|ショップ|送料無料|詳細|view item|shop)$/i.test(x));
+        const imgs=links.flatMap(({a})=>[...a[2].matchAll(/<img\b([^>]*)>/gi)]);
+        const title=titles.sort((a,b)=>b.length-a.length)[0]||imgs.map(m=>clean(attr(m[1],'alt'))).find(t=>t.length>=3&&!/^(?:photo|image|画像|商品画像|thumbnail)$/i.test(t));
+        const srcset=s=>s.split(/,\s*/).map(x=>x.trim().split(/\s+/)).sort((a,b)=>(parseFloat(b[1])||0)-(parseFloat(a[1])||0)).map(x=>x[0]);
+        const image=imgs.flatMap(m=>[...srcset(attr(m[1],'data-srcset')),...srcset(attr(m[1],'srcset')),attr(m[1],'data-original'),attr(m[1],'data-lazy-src'),attr(m[1],'data-src'),attr(m[1],'src')]).map(x=>rakutenPhoto(decode(x),base)).find(Boolean);
+        // Prefer marked item price, exclude total-with-shipping and points.
+        const prices=[...block.matchAll(/<(?:span|div|p)\b([^>]*)>([^<]{1,100})<\/(?:span|div|p)>/gi)].filter(m=>/(?:^|[\s_-])(?:price|price-value|item-price|price--value)(?:$|[\s_-])/i.test(attr(m[1],'class')+' '+attr(m[1],'data-testid'))&&!/shipping|point|original|old|total|送料|ポイント/i.test(attr(m[1],'class')+' '+clean(m[2]))).map(m=>clean(m[2]).match(/^(?:[¥￥]\s*)?([\d,]+)\s*(?:円)?$/)?.[1]).filter(Boolean);
+        const raw=clean(block);const fallback=[...raw.matchAll(/([\d,]+)\s*円(?!\s*[（(]?\s*価格\s*\+\s*送料)/g)].filter(m=>!/(?:送料|割引|クーポン)\s*$/.test(raw.slice(Math.max(0,m.index-12),m.index))).map(m=>m[1]);
+        const amount=Number(String(prices[0]||fallback[0]||'').replaceAll(',',''));
+        const card=rakutenCard(title,url,image,amount);if(card)add(card);else rejected++;
+    }
+    const current=new URL(base);let observedNext=false;
+    const page=Number(current.searchParams.get('p')||1);
+    for(const m of markup.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a\s*>/gi)){try{const u=new URL(decode(attr(m[1],'href')),current);if(u.origin===current.origin&&u.pathname===current.pathname&&Number(u.searchParams.get('p'))===page+1)observedNext=true;}catch{}}
+    const text=clean(markup);const totalRaw=text.match(/(?:全\s*)?([\d,]+)\s*件中\s*[\d,]+\s*[-〜～–]\s*[\d,]+\s*件/)||text.match(/([\d,]+)\s*件\s*\(\s*[\d,]+\s*[-〜～–]\s*[\d,]+\s*件\s*\)/);
+    const total=totalRaw?Number(totalRaw[1].replaceAll(',','')):undefined;
+    const end=cards.size===0&&/(?:検索条件に一致する商品が見つかりません|該当する商品が見つかりません|検索結果が0件|検索結果\s*0\s*件)/.test(text);
+    const last=/<(?:button|span)\b[^>]*(?:disabled|aria-disabled=["']true["'])[^>]*>\s*(?:次へ|次のページ|Next)\s*<\//i.test(markup);
+    return {cards:[...cards.values()],structured,containers:ranges.length,rejected,observedNext,total,end,last};
+}
+
+async function runMarket(marketplace, query, page, cursor, seen, signal, authorizedKey, renderer, setup, rakuten) {
     let sourceUrl = analysis_js_1.MARKETPLACE_INFO[marketplace].search(query);
     const diagnostics = { transport: [], attemptedUrls: [], readableResponses: 0, readerFallbackUsed: false, hydratedListings: 0, upstreamCards: 0, ignoredFilterResponses: 0, httpStatuses: [] };
     const finish = (cards, message, opts) => {
@@ -378,10 +465,11 @@ async function runMarket(marketplace, query, page, cursor, seen, signal, authori
         return finish([], index < DISCOVERY.length ? `No new listings in the checked public searches (${diagnostics.upstreamCards} validated cards returned; ${diagnostics.ignoredFilterResponses} responses ignored the price filter). Continue with the next discovery ranges.` : "Configured public discovery ranges exhausted. Native Depop continuation remains unavailable without an authorized cursor feed.", { more: index < DISCOVERY.length, cursor: `discovery:${index}`, method: "discovery", outcome: index < DISCOVERY.length ? "duplicate" : "limit" });
     }
     const actual = cursor?.startsWith("page:") ? Number(cursor.slice(5)) : page;
-    if (!Number.isInteger(actual) || actual < 1 || actual > MAX_PAGE)
+    const maxPage = marketplace === "Rakuten" ? RAKUTEN_MAX_PAGE : MAX_PAGE;
+    if (!Number.isInteger(actual) || actual < 1 || actual > maxPage)
         return finish([], "Configured page limit reached (not proof that the marketplace has no more results).", { more: false, method: "numbered", outcome: "limit" });
     const next = actual + 1;
-    const moreByLimit = actual < MAX_PAGE;
+    const moreByLimit = actual < maxPage;
     const advance = (cards, message, more = moreByLimit, total) => finish(cards, message, { more: more && moreByLimit, cursor: more && moreByLimit ? `page:${next}` : undefined, method: "numbered", upstreamPage: actual, total, outcome: !more && !isFresh(cards) ? "exhausted" : !moreByLimit && !isFresh(cards) ? "limit" : undefined });
     try {
         if (marketplace === "Grailed") {
@@ -423,6 +511,40 @@ async function runMarket(marketplace, query, page, cursor, seen, signal, authori
             return advance(cards, `Grailed index page ${actual}: ${cards.length} validated cards. ${isFresh(cards) ? "New products available." : more ? "No unique cards on this page; next index page retained." : "Index reports its last page."}`, more, typeof data.nbHits === "number" ? data.nbHits : undefined);
         }
         let cards = [];
+        if (marketplace === "Rakuten") {
+            const direct = `https://search.rakuten.co.jp/search/mall/${encodeURIComponent(query)}/?p=${actual}`;
+            sourceUrl=direct;
+            const retry=`page:${actual}`;
+            if(rakuten){
+                diagnostics.transport.push("rakuten-official-item-api");
+                const endpoint="https://openapi.rakuten.co.jp/ichibams/api/IchibaItem/Search/20260701";
+                diagnostics.attemptedUrls.push(endpoint); // never include credentials in diagnostics
+                const api=new URL(endpoint);for(const [k,v] of Object.entries({format:"json",keyword:query,page:String(actual),hits:"30",availability:"1",applicationId:rakuten.appId,accessKey:rakuten.key}))api.searchParams.set(k,v);
+                const timer=new AbortController();const abort=()=>timer.abort();const deadline=setTimeout(abort,12000);if(signal.aborted)abort();else signal.addEventListener("abort",abort,{once:true});
+                try{
+                    const response=await fetch(api.href,{signal:timer.signal,redirect:"error",cache:"no-store",headers:{accept:"application/json"}});
+                    if(!response.ok)throw new UpstreamError("Rakuten Item Search API HTTP "+response.status,response.status);
+                    const payload=JSON.parse(await limitedText(response));diagnostics.readableResponses++;diagnostics.httpStatuses.push(response.status);
+                    const rows=payload.Items||payload.items;const total=Number(payload.count),pageCount=Number(payload.pageCount);
+                    if(!Array.isArray(rows)||Number(payload.page)!==actual||!Number.isInteger(pageCount)||pageCount<0||pageCount>100||!Number.isFinite(total)||total<0)throw new Error("Unexpected Rakuten Item Search response");
+                    cards=rakutenRecords(rows,direct);diagnostics.upstreamCards=cards.length;diagnostics.rakuten={mode:"official",received:rows.length,validated:cards.length,pageCount,total};
+                    if(!cards.length&&total>0&&actual<=pageCount)return fail(new Error("Official API returned no validated item records"),"numbered",retry);
+                    return advance(cards,`Rakuten official item search page ${actual}: ${cards.length} validated products.`,actual<pageCount,total);
+                }catch(error){return fail(error instanceof UpstreamError?error:new Error("Rakuten Item Search API unavailable or invalid response"),"numbered",retry);}
+                finally{clearTimeout(deadline);signal.removeEventListener("abort",abort);}
+            }
+            diagnostics.transport.push("rakuten-direct-public-page");diagnostics.attemptedUrls.push(direct);
+            try{
+                const raw=await publicText(direct,signal);diagnostics.readableResponses++;diagnostics.httpStatuses.push(raw.status);
+                const final=new URL(raw.finalUrl),target=new URL(direct);
+                if(final.origin!==target.origin||decodeURIComponent(final.pathname.replace(/\/$/,'')).replace(/\+/g,' ')!==decodeURIComponent(target.pathname.replace(/\/$/,'')).replace(/\+/g,' ')||Number(final.searchParams.get('p')||1)!==actual)throw new Error("Rakuten redirected away from requested search page");
+                const parsed=parseRakutenPage(raw.text,direct);cards=parsed.cards;diagnostics.upstreamCards=cards.length;diagnostics.rakuten={mode:"public",structured:parsed.structured,containers:parsed.containers,rejected:parsed.rejected,validated:cards.length,observedNext:parsed.observedNext,explicitEnd:parsed.end||parsed.last};
+                if(!cards.length&&!parsed.end)return fail(new Error("No validated Ichiba products; public page may be incomplete or markup changed"),"numbered",retry);
+                if(cards.length>120)return fail(new Error("Unexpected oversized Rakuten result page; no listings silently discarded"),"numbered",retry);
+                const more=!(parsed.end||(parsed.last&&!parsed.observedNext));
+                return advance(cards,`Rakuten public page ${actual}: ${cards.length} validated products.${parsed.observedNext?" Next page found.":more?" No confirmed end; continuation retained.":" Explicit end signal."}`,more,parsed.total);
+            }catch(error){return fail(error,"numbered",retry);}
+        }
         if (marketplace === "Rakuten Rakuma") {
             const direct = `https://fril.jp/s?query=${encodeURIComponent(query)}&page=${actual}`;
             diagnostics.transport.push("rakuma-direct-public-page");
@@ -514,7 +636,7 @@ async function runMarket(marketplace, query, page, cursor, seen, signal, authori
         return fail(error, "numbered", `page:${actual}`);
     }
 }
-async function POST(request, authorizedKey = "", renderer = null, setup = {configured:false, missing:[]}) {
+async function POST(request, authorizedKey = "", renderer = null, setup = {configured:false, missing:[]}, rakuten = null) {
     const start = Date.now();
     let body;
     try {
@@ -531,7 +653,7 @@ async function POST(request, authorizedKey = "", renderer = null, setup = {confi
     const page = body.page === undefined ? 1 : Number(body.page);
     const cursors = asObject(body.cursors);
     const seen = asObject(body.seen);
-    if (!query || query.length > 160 || !markets.length || markets.length > analysis_js_1.MARKETPLACES.length || markets.some(x => !analysis_js_1.MARKETPLACES.includes(x)) || !Number.isInteger(page) || page < 1 || page > (markets.every(x => x === "Mercari Japan") ? MERCARI_MAX_PAGE + 1 : MAX_PAGE + 1))
+    if (!query || query.length > 160 || !markets.length || markets.length > analysis_js_1.MARKETPLACES.length || markets.some(x => !analysis_js_1.MARKETPLACES.includes(x)) || !Number.isInteger(page) || page < 1 || page > (markets.includes("Rakuten") ? RAKUTEN_MAX_PAGE + 1 : markets.includes("Mercari Japan") ? MERCARI_MAX_PAGE + 1 : MAX_PAGE + 1))
         return reply({ ok: false, error: "Invalid query, markets or page" }, 400);
     const selected = [...new Set(markets)];
     for (const market of selected) {
@@ -545,7 +667,7 @@ async function POST(request, authorizedKey = "", renderer = null, setup = {confi
     const sources = [];
     // No unbounded fan-out. Each adapter has its own request and source limits.
     for (let i = 0; i < selected.length; i += 2) {
-        const batch = await Promise.all(selected.slice(i, i + 2).map(market => runMarket(market, query, page, cursors[market], new Set((seen[market] || [])), request.signal, authorizedKey, renderer, setup)));
+        const batch = await Promise.all(selected.slice(i, i + 2).map(market => runMarket(market, query, page, cursors[market], new Set((seen[market] || [])), request.signal, authorizedKey, renderer, setup, rakuten)));
         sources.push(...batch);
     }
     const results = (0, market_browse_js_1.uniqueBrowseListings)(sources.flatMap(s => s.listings));
@@ -617,7 +739,7 @@ exports.MARKETPLACE_INFO = {
     Rakuten: {
         color: "#bf0000", tint: "#fff0f0", home: "https://zenmarket.jp/en/",
         search: (query) => `https://zenmarket.jp/en/search.aspx?q=${zenMarketQuery(query)}&p=1&searchMode=custom&stores=0`,
-        feeSummary: "Rakuten through ZenMarket; proxy and landed costs estimated",
+        feeSummary: "Direct Rakuten Ichiba; international landed costs estimated",
         sourcingOnly: true, proxy: "ZenMarket", origin: "Japan",
     },
     "Rakuten Rakuma": {
