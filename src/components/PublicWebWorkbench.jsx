@@ -83,7 +83,7 @@ export default function PublicWebWorkbench({seedUrl=''}) {
   const status=(p)=>p&&<Stack direction="row" flexWrap="wrap" gap={0.75} alignItems="center"><Chip size="small" label={`HTTP ${p.status}`} color={p.upstreamOk?'success':'warning'}/><Chip size="small" label={p.kind}/><Chip size="small" label={`${p.bytes.toLocaleString()} bytes`}/><Chip size="small" label={`${p.elapsedMs} ms`}/>{p.truncated&&<Chip size="small" color="warning" label="Truncated"/>}{p.reason&&<Chip size="small" color="warning" label={p.reason.replaceAll('_',' ')}/>}</Stack>;
   return <GlassCard><Stack spacing={2.2}>
     <Stack direction="row" justifyContent="space-between" alignItems="center" flexWrap="wrap" gap={1}>
-      <Box><Typography variant="overline" color="primary">Advanced scrape tools · V8</Typography><Typography variant="h5" fontWeight={900}>Proxy Inspector</Typography><Typography color="text.secondary">Fetch source HTML from the server, discover public endpoint references in scripts, embedded data and browser-local observations, and inspect anonymous GET responses without browser CORS restrictions.</Typography></Box>
+      <Box><Typography variant="overline" color="primary">Advanced scrape tools · V8.1</Typography><Typography variant="h5" fontWeight={900}>Proxy Inspector</Typography><Typography color="text.secondary">Fetch source HTML from the server, discover public endpoint references in scripts, embedded data and browser-local observations, and inspect anonymous GET responses without browser CORS restrictions.</Typography></Box>
       {busy&&<Button color="warning" variant="outlined" onClick={()=>controller.current?.abort()}>Cancel</Button>}
     </Stack>
     {error&&<Alert severity="error">{error}</Alert>}
@@ -126,7 +126,7 @@ export default function PublicWebWorkbench({seedUrl=''}) {
           <Button size="small" startIcon={<DownloadRounded/>} onClick={()=>saveJson(inspection,'proxy-inspection.json')}>Export inspection</Button>
         </>}
         {crawl&&<><Divider/><Typography variant="h6">Crawl results</Typography>
-          <Alert severity="info">{crawl.coverage.pagesScanned} / {crawl.coverage.maxPages} pages · {crawl.coverage.targetAttempts??crawl.coverage.requestsMade} target attempts · {crawl.coverage.requestsMade} response records · {crawl.coverage.cacheHits} cache hits · {(crawl.coverage.receivedBytes||0).toLocaleString()} response bytes · {crawl.coverage.stopped}</Alert>
+          <Alert severity={crawl.coverage.robots?.error?"warning":"info"}>{crawl.coverage.pagesScanned} / {crawl.coverage.maxPages} pages · {crawl.coverage.targetAttempts??crawl.coverage.requestsMade} target attempts · {crawl.coverage.requestsMade} response records · {crawl.coverage.cacheHits} cache hits · {(crawl.coverage.receivedBytes||0).toLocaleString()} response bytes · {crawl.coverage.stopped}</Alert>
           {crawl.warnings?.map((w,i)=><Alert key={i} severity="warning">{w}</Alert>)}
           {crawl.pages.length>0&&<>
             <TextField size="small" select label="Crawled page" value={selectedPage} onChange={e=>setSelectedPage(Number(e.target.value))}>{crawl.pages.map((p,i)=><MenuItem key={i} value={i}>{i+1}. {p.title||p.finalUrl}</MenuItem>)}</TextField>
@@ -136,6 +136,7 @@ export default function PublicWebWorkbench({seedUrl=''}) {
             <CodePreview value={crawl.pages[selectedPage]?.content?.[crawlTab]??crawl.pages[selectedPage]?.[crawlTab]??[]}/>
           </>}
           <Typography variant="subtitle2">Visited pages and discovery coverage</Typography><CodePreview value={crawl.pages.map(({content,...p})=>p)}/>
+          {crawl.coverage.robots&&<><Typography variant="subtitle2">Robots.txt diagnostics</Typography><CodePreview value={crawl.coverage.robots}/>{crawl.coverage.robots.error&&<Typography variant="body2" color="text.secondary">Check the DNS or HTTP status above. For canonical redirects, try the final website URL. A crawl is not started if the site's policy cannot be established.</Typography>}</>}
           <Typography variant="subtitle2">Proxy request trace</Typography><CodePreview value={crawl.requests}/>
           <Typography variant="subtitle2">Navigation graph</Typography><CodePreview value={crawl.edges}/>
           <Button startIcon={<DownloadRounded/>} onClick={()=>saveJson(crawl,'proxy-inspector-crawl.json')}>Export full crawl report</Button>

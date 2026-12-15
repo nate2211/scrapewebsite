@@ -222,3 +222,7 @@ Use `POST /api/web-proxy` with `action: "crawl"` for traversal or `action: "disc
 Crawls use the final canonical origin, follow published same-origin navigation and pagination links, respect robots.txt, and stop on upstream denials/throttling. No guessed endpoints, credential replay, or remote browser service. The proxy trace records proxy requests only, not arbitrary browser traffic. Anonymous JSON observations do not establish permission for unrestricted use. Configure deployment rate limits and isolated egress for a public proxy.
 
 Validation: `npm run test:server` (66 tests), including V8 route dispatch, larger budgets, navigation reserve, per-page content, and byte limits. JSX parsed with TypeScript's JSX parser. Full CRA production build and live Cloudflare execution were not verified in this environment.
+
+### V8.1 — robots.txt retrieval hotfix
+
+The unified Proxy Inspector uses a text-oriented robots.txt request and supports narrowly scoped canonical www/apex and HTTP-to-HTTPS robots redirects. If the policy is fetched at the canonical origin, traversal starts at that origin. Missing robots.txt (404/410) permits traversal; denied, throttled, unreadable, or failed policies stop it. Reports include `coverage.robots`, `requestedSeed`, `effectiveSeed`, failed-request counts, and DNS/redirect/fetch failure stages. No credentials, access bypasses, or arbitrary cross-origin redirects were added. The full Cloudflare production build and live target behavior still require deployment verification.

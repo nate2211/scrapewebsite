@@ -1,5 +1,5 @@
 import {inspectorLimits} from './inspectorLimits.js';
-import {crawlSite} from './siteCrawl.js';
+import {crawlSite,canonicalRobotsAlias} from './siteCrawl.js';
 import {documentedGets,referenceCategory,classifyAnonymousResponse,publicDataLinks,publishedHeaderLinks,jsonShape} from './publicApiDiscovery.js';
 import {deepReferences, jsonReferences, linkedScripts, mergeCandidates, sourceMapReference, sourceMapCandidates, pageAssetReferences, extraScriptReferences, markupCoverage,safeReference} from './deepDiscovery.js';
 import { validatePublicUrl, extractPageData, stripTags } from './scrapeSecurity.js';
@@ -96,21 +96,25 @@ export function createClient({env={},ownHost='',fetcher=globalThis.fetch,timeout
   const config=inspectorLimits(limits);
   const boundedFetch=async (...args)=>{if(outbound>=48)throw new WebError('Outbound request budget reached.',429);outbound++;return fetcher(...args);};
   return {close:()=>clearTimeout(timer), stats:()=>({targetAttempts:requests,outboundCalls:outbound,receivedBytes:transferred}), async get(raw, accept='auto', scope=null) {
-    let u=publicUrl(raw,env,ownHost); const requestedUrl=u.href, redirects=[], started=Date.now();
+    let u=publicUrl(raw,env,ownHost); const requestedUrl=u.href, redirects=[], started=Date.now(); let stage='validation';
     try {
       for (let i=0;i<=3;i++) {
         if (scope && (u.origin!==scope.origin || !scope.allows(u.href))) throw new WebError('Redirect or resource outside permitted crawl scope.',403);
         if (transferred>=config.totalBytes) throw new WebError('Total content byte budget reached.',429);
         if (requests>=config.requestLimit) throw new WebError('Request budget reached.',429);
         requests++;
+        stage='dns';
         await checkDns(u.hostname,boundedFetch,controller.signal,cache);
-        const response=await boundedFetch(u.href,{method:'GET',redirect:'manual',signal:controller.signal,headers:{'User-Agent':'ScrapeWebsite-PublicResearch/5.0',Accept:accept==='json'?'application/json, application/*+json;q=0.9, text/plain;q=0.5':accept==='script'?'application/javascript, text/javascript, text/plain':'text/html, application/xhtml+xml, application/json;q=0.9, text/plain;q=0.8, application/xml;q=0.7'}});
+        stage='upstream-fetch';
+        const response=await boundedFetch(u.href,{method:'GET',redirect:'manual',signal:controller.signal,headers:{'User-Agent':'ScrapeWebsite-PublicResearch/5.0',Accept:accept==='robots'?'text/plain, */*;q=0.1':accept==='json'?'application/json, application/*+json;q=0.9, text/plain;q=0.5':accept==='script'?'application/javascript, text/javascript, text/plain':'text/html, application/xhtml+xml, application/json;q=0.9, text/plain;q=0.8, application/xml;q=0.7'}});
         if (REDIRECTS.has(response.status)) {
           const location=response.headers.get('location'); await response.body?.cancel();
           if (!location||i===3) throw new WebError('Redirect limit reached or missing destination.',502);
+          stage='redirect';
           const next=publicUrl(new URL(location,u).href,env,ownHost);
           if (u.protocol==='https:'&&next.protocol!=='https:') throw new WebError('HTTPS downgrade blocked.',403);
-          if (['script','asset','frame','crawl'].includes(accept)&&next.origin!==u.origin) throw new WebError('Cross-origin asset redirect blocked.',403);
+          if (accept==='robots'&&!canonicalRobotsAlias(u.href,next.href)) throw new WebError('robots.txt redirect outside canonical scope or path.',403);
+          if (['script','asset','frame','crawl'].includes(accept)&&next.origin!==u.origin) throw new WebError('Cross-origin crawl or asset redirect blocked. Use the final canonical website URL.',403);
           redirects.push({status:response.status,from:u.href,to:next.href}); u=next; continue;
         }
         const contentType=response.headers.get('content-type')||'';
@@ -119,6 +123,7 @@ export function createClient({env={},ownHost='',fetcher=globalThis.fetch,timeout
         const meta={requestedUrl,finalUrl:u.href,status:response.status,upstreamOk:response.ok,contentType,headers,redirects,elapsedMs:Date.now()-started};
         if (!response.ok) {await response.body?.cancel(); return {...meta,kind:'error',text:'',bytes:0,truncated:false,reason:[401,403].includes(response.status)?'access_denied':response.status===429?'rate_limited':'upstream_http_error'};}
         if (contentType && !/^(?:text\/|application\/(?:[\w.+-]*\+json|json|[\w.+-]*\+xml|xml|javascript|x-javascript|xhtml\+xml))(?:[^;]*)(?:;|$)/i.test(contentType)) {await response.body?.cancel(); return {...meta,kind:'unsupported',text:'',bytes:0,truncated:false,reason:'unsupported_content_type'};}
+        stage='response-body';
         const {bytes,truncated}=await readBounded(response.body,Math.min(config.responseBytes,config.totalBytes-transferred),true);
         transferred+=bytes.length;
         const text=decode(bytes,contentType), trimmed=text.trimStart();
@@ -127,7 +132,7 @@ export function createClient({env={},ownHost='',fetcher=globalThis.fetch,timeout
         if (kind==='json'&&!truncated) {try {jsonData=JSON.parse(text);jsonValid=true;} catch {/* report malformed JSON below */}}
         return {...meta,kind,text,bytes:bytes.length,truncated,jsonData,jsonValid,elapsedMs:Date.now()-started};
       }
-    } catch(e) {if(controller.signal.aborted) throw new WebError('Upstream request timed out.',504); throw e;}
+    } catch(e) {const error=controller.signal.aborted?new WebError('Upstream request timed out.',504):e instanceof WebError?e:new WebError(stage==='dns'?'Public DNS request failed.':stage==='upstream-fetch'?'Upstream network request failed.':'Unable to process upstream response.',502);error.stage=stage;throw error;}
   }};
 }
 function candidateUrl(raw, base) {
@@ -244,10 +249,10 @@ export async function handle(context, action) {
     const isCrawl=action==='crawl'||(action==='inspect'&&body.action==='crawl');
     const isInspect=action==='inspect'||body.action==='discover';
     client=createClient({env,ownHost,limits:isCrawl||isInspect?body:{}});
-    if(isCrawl)return reply({ok:true,version:'8.0.0',transport:'cloudflare-server-proxy',...await crawlSite(client,url.href,inspectPage,body)});
-    if(isInspect)return reply({ok:true,version:'8.0.0',transport:'cloudflare-server-proxy',...await inspectPage(client,url.href,body.scanScripts===true,body.deepScan===true,body)});
+    if(isCrawl)return reply({ok:true,version:'8.1.0',transport:'cloudflare-server-proxy',...await crawlSite(client,url.href,inspectPage,body)});
+    if(isInspect)return reply({ok:true,version:'8.1.0',transport:'cloudflare-server-proxy',...await inspectPage(client,url.href,body.scanScripts===true,body.deepScan===true,body)});
     const page=await client.get(url.href,'json'); let computation=null, computationError=null;
     if(body.operation){try {if(!page.jsonValid)throw new WebError('A complete valid JSON response is needed for calculations.');computation=compute(page.jsonData,body.operation,body.path??'');}catch(e){computationError=e.message;}}
-    return reply({ok:true,version:'8.0.0',transport:'cloudflare-server-proxy',page,anonymousResponse:classifyAnonymousResponse(page),computation,computationError});
+    return reply({ok:true,version:'8.1.0',transport:'cloudflare-server-proxy',page,anonymousResponse:classifyAnonymousResponse(page),computation,computationError});
   } catch(e){return reply({ok:false,error:e.message||'Request failed.'},e.status||400);} finally {client?.close();}
 }

@@ -42,16 +42,42 @@ export function robotsPolicy(text){
  const rules=selected.flatMap(g=>g.rules).map(r=>{const end=r.value.endsWith('$');const path=end?r.value.slice(0,-1):r.value;const rx='^'+path.split('*').map(s=>s.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')).join('.*')+(end?'$':'');return {...r,weight:path.replace(/\*/g,'').length,rx:new RegExp(rx)};});
  return {delay:Math.max(0,...selected.map(g=>g.delay)),allows(url){const u=new URL(url);const match=rules.filter(r=>r.rx.test(u.pathname+u.search)).sort((a,b)=>b.weight-a.weight||Number(b.allow)-Number(a.allow))[0];return !match||match.allow;}};
 }
+// A canonical alias is narrowly defined: same hostname or www/apex pair,
+// standard ports, and no HTTPS downgrade. Not a general cross-origin allowance.
+export function canonicalRobotsAlias(from,to){
+ const a=new URL(from),b=new URL(to);
+ return !a.port&&!b.port&&a.hostname.replace(/^www\./,'')===b.hostname.replace(/^www\./,'')&&
+  (a.protocol===b.protocol||(a.protocol==='http:'&&b.protocol==='https:'))&&b.pathname==='/robots.txt'&&!b.search;
+}
 export function rankReferences(rows){
  const nonRead=new Set(rows.filter(r=>['POST','PUT','PATCH','DELETE','WS'].includes(r.method)).map(r=>r.url));
  return rows.map(r=>{const category=r.method==='GET'&&nonRead.has(r.url)&&!r.documentedPublic?'ambiguous-method':referenceCategory(r);return {...r,category,score:(r.documentedPublic?80:category==='get-reference'?45:category==='unknown'?15:0)+(r.confidence==='high'?10:r.confidence==='medium'?5:0)+Math.min(10,(r.evidenceSources?.length||1)*2)};}).sort((a,b)=>b.score-a.score);
 }
 export async function crawlSite(client,seed,inspectPage,opts={}){
  const limits=inspectorLimits(opts);const {maxPages,maxDepth,scriptLimit,requestLimit,totalBytes,contentChars}=limits;
- const root=new URL(seed).origin;const visited=new Set(), queued=new Set([seed]), pages=[],edges=[],warnings=[],memo=new Map(),requests=[];let stopped='',cacheHits=0,candidates=[],receivedBytes=0,retainedChars=0,assetReserveSkips=0;
- let policy;
- try{const r=await client.get(root+'/robots.txt','crawl');requests.push({url:root+'/robots.txt',status:r.status,kind:'robots',bytes:r.bytes??0});receivedBytes+=r.bytes??0;if(r.status===404||r.status===410)policy=robotsPolicy('');else if(r.upstreamOk&&!r.truncated&&r.kind==='text')policy=robotsPolicy(r.text);else stopped='robots.txt unavailable or not readable; crawl not started.';}catch{stopped='robots.txt could not be retrieved; crawl not started.';}
- if(policy?.delay>0)stopped='robots.txt specifies a crawl delay; use a slower external crawler.';
+ const requestedSeed=seed;let root=new URL(seed).origin;const visited=new Set(), queued=new Set(), pages=[],edges=[],warnings=[],memo=new Map(),requests=[];let stopped='',cacheHits=0,candidates=[],receivedBytes=0,retainedChars=0,assetReserveSkips=0;
+ let policy;const robots={url:root+'/robots.txt',state:'pending',status:null,finalUrl:null,redirects:[],error:null};
+ try{
+  const r=await client.get(robots.url,'robots');
+  robots.status=r.status;robots.finalUrl=r.finalUrl;robots.redirects=r.redirects||[];
+  requests.push({url:robots.url,finalUrl:r.finalUrl,status:r.status,kind:'robots',bytes:r.bytes??0,redirects:robots.redirects});receivedBytes+=r.bytes??0;
+  const final=new URL(r.finalUrl);
+  if(final.origin!==root){
+   if(!canonicalRobotsAlias(robots.url,final.href))throw new Error('Robots redirect outside canonical website scope.');
+   // Apply the policy to the actual canonical origin; never crawl the old origin using it.
+   const original=new URL(seed);root=final.origin;const canonical=new URL(root);canonical.pathname=original.pathname;canonical.search=original.search;seed=canonical.href;
+   warnings.push('Crawl target normalized to the canonical robots.txt origin: '+root);
+  }
+  if(r.status===404||r.status===410){policy=robotsPolicy('');robots.state='missing';}
+  else if(r.upstreamOk&&!r.truncated&&r.kind==='text'&&(!r.text.trim()||/^(?:\s*(?:#.*)?\r?\n)*\s*(?:#|[\w-]+\s*:)/.test(r.text))){policy=robotsPolicy(r.text);robots.state='loaded';}
+  else {robots.state='unavailable';robots.error=`HTTP ${r.status}; ${r.truncated?'truncated':r.kind} response`;stopped=`robots.txt unavailable or not readable (${robots.error}); crawl not started.`;}
+ }catch(e){
+  robots.state='failed';robots.error=e.message||'Unknown network error';robots.stage=e.stage||'robots';
+  if(!requests.length)requests.push({url:robots.url,status:null,kind:'robots-error',bytes:0,error:robots.error,stage:robots.stage});
+  stopped=`robots.txt could not be retrieved: ${robots.error} Crawl not started.`;
+ }
+ if(policy?.delay>0){robots.state='crawl-delay';stopped='robots.txt specifies a crawl delay; use a slower external crawler.';}
+ queued.add(seed);
  const queue=[{url:seed,depth:0,parent:null,score:100}];
  const wrapped={async get(url,accept='auto'){
   if(stopped)throw new Error(stopped);
@@ -91,5 +117,5 @@ export async function crawlSite(client,seed,inspectPage,opts={}){
    }
   }catch(e){warnings.push(`Page skipped: ${e.message}`);if(/budget|timed out|timeout/i.test(e.message))stopped=e.message;}
  }
- return {candidates:rankReferences(candidates),pages,edges,requests,warnings,coverage:{...limits,receivedBytes,retainedChars,assetReserveSkips,targetAttempts:client.stats?.().targetAttempts??requests.length,outboundCalls:client.stats?.().outboundCalls??null,pagesScanned:pages.length,requestsMade:requests.length,cacheHits,queuedRemaining:queue.length,stopped:stopped|| (queue.length?'Page limit reached.':'Traversal complete.'),browserEvents:false}};
+ return {candidates:rankReferences(candidates),pages,edges,requests,warnings,coverage:{...limits,robots,requestedSeed,effectiveSeed:seed,receivedBytes,retainedChars,assetReserveSkips,targetAttempts:client.stats?.().targetAttempts??requests.length,outboundCalls:client.stats?.().outboundCalls??null,pagesScanned:pages.length,requestsMade:requests.filter(r=>r.status!==null).length,failedRequests:requests.filter(r=>r.status===null).length,cacheHits,queuedRemaining:queue.length,stopped:stopped|| (queue.length?'Page limit reached.':'Traversal complete.'),browserEvents:false}};
 }
