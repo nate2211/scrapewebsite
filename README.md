@@ -190,3 +190,19 @@ Use **Test public GET** on a candidate only when it is intended for anonymous re
 Static scan coverage warns when the initial HTML is truncated, cross-origin scripts are skipped or no same-origin scripts are scanned. Existing request limits, DNS checks, optional deployment controls and same-origin asset restrictions are retained. Cross-origin live network interception is not possible from a normal browser tab. Depop was not live-tested and no anonymous Depop catalog API is asserted.
 
 Validation: `npm run test:server` passed 54 tests in the packaging environment. Full React build and Cloudflare deployment were not executed there.
+
+## V7 — Multi-page public proxy discovery
+
+The new **Crawl & discover** workbench action calls `POST /api/site-crawl` with the final canonical website URL and configurable budgets, for example:
+
+```json
+{"url":"https://example.com/","maxPages":4,"maxDepth":2,"scanScripts":true,"scriptLimit":3,"inspectData":true}
+```
+
+- Prioritizes explicitly linked documentation and pagination (`rel=next`), then ordinary same-origin navigation links. Limits: 1–6 pages, depth 0–3, 1–5 scripts per page, 27 recorded fetches including robots.txt, with the underlying 32 HTTP-attempt limit (including redirects) and 25-second deadline. A page with many assets may exhaust the budget before all pages are visited. The crawler does not submit forms, invent routes, or follow arbitrary query variants. Use the final canonical URL rather than a URL that redirects to a different origin.
+- Checks robots.txt before traversal and checks each request/redirect against the origin and applicable rules. Stops on inaccessible or unreadable robots.txt (except 404/410), upstream denial, throttling or service unavailable; if a crawl delay is specified it declines the rapid crawl. Respects navigation nofollow markers. It is not a full standards-complete robots parser. Public hosting still requires outbound isolation and rate limiting.
+- Reuses fetched asset responses within one crawl, combines candidate evidence, ranks documented GET references above weak literals, and returns visited pages, a navigation graph, response trace and coverage. The trace records terminal proxy responses, not every DNS lookup or redirect hop. It is not packet capture or third-party browser request interception.
+- Discovers explicit JSON alternate links in HTTP Link headers and HTML, plus published OpenAPI descriptions. Explicitly linked JSON assets may be fetched during discovery; responses classified as anonymous JSON are marked observed and include a compact data-shape summary. Unknown routes and undocumented API references are not automatically probed. The existing manual public GET builder is retained.
+- Adapted ideas from the supplied Python submanagers: NetworkSniffer header and JSON mining, bounded AccessibilityManager link extraction, response memoization, relation budgets and candidate ranking. The browser instrumentation, authenticated state, packet capture, signature removal, host swapping and access-denial retry features were not ported. Browser-local HAR and open Shadow DOM tools are unchanged.
+
+No new npm dependencies. `npm run test:server` passed 61 tests (54 existing, 7 new). Changed server modules passed Node syntax checks and the updated React component passed TypeScript JSX syntax parsing. Full production build, Cloudflare runtime and live Archive.org behavior were not verified in the packaging environment.

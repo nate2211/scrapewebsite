@@ -68,3 +68,22 @@ export function publicDataLinks(html,base,sourceUrl=base){
   }
   return rows;
 }
+
+// Mine published HTTP Link relations, not cookies, authentication headers or guessed paths.
+export function publishedHeaderLinks(headers,base){
+ const rows=[],assets=[];
+ for(const m of String(headers?.link||'').slice(0,16000).matchAll(/<([^>]+)>\s*;([^,]*)/g)){
+  const attrs=Object.create(null);for(const a of m[2].matchAll(/([\w-]+)\s*=\s*(?:"([^"]*)"|([^;\s]+))/g))attrs[a[1].toLowerCase()]=a[2]??a[3];
+  const u=safeReference(m[1],base);if(!u||new URL(u).origin!==new URL(base).origin)continue;
+  const rel=(attrs.rel||'').toLowerCase().split(/\s+/);if(!/json/i.test(attrs.type||''))continue;
+  if(rel.includes('service-desc')||rel.includes('alternate'))assets.push(u);
+  if(rel.includes('alternate'))rows.push({url:u,sourceUrl:base,method:'GET',evidence:'HTTP Link: published JSON alternate',confidence:'high',verification:'unverified'});
+ }
+ return {rows,assets:[...new Set(assets)].slice(0,10)};
+}
+// Describe the shape of public responses without retaining extra record contents.
+export function jsonShape(data){
+ if(Array.isArray(data))return {type:'array',count:data.length,fields:data[0]&&typeof data[0]==='object'?Object.keys(data[0]).slice(0,25):[]};
+ if(data&&typeof data==='object')return {type:'object',fields:Object.keys(data).slice(0,25),arrays:Object.entries(data).filter(([,v])=>Array.isArray(v)).slice(0,10).map(([key,v])=>({key,count:v.length}))};
+ return {type:data===null?'null':typeof data};
+}

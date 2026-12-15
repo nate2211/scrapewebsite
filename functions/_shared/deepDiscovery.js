@@ -21,11 +21,12 @@ export function mergeCandidates(...groups){
     if(!['unknown','GET','HEAD','POST','PUT','PATCH','DELETE','WS','OPTIONS'].includes(normalized))continue;
     const key=normalized+' '+u;let old=map.get(key);
     const sourceUrl=safeReference(row.sourceUrl,u)||new URL(u).origin;const evidence={sourceUrl,evidence:String(row.evidence||'Reference').slice(0,180)};
-    if(!old){if(map.size>=300)continue;map.set(key,{...row,sourceUrl,url:u,method:normalized,verification:row.verification||'unverified',evidenceSources:[evidence]});continue;}
+    if(!old){if(map.size>=300)continue;map.set(key,{...row,sourceUrl,url:u,method:normalized,verification:row.verification||'unverified',evidenceSources:[evidence,...(row.evidenceSources||[]).filter(x=>x.sourceUrl!==evidence.sourceUrl||x.evidence!==evidence.evidence).slice(0,7)]});continue;}
     if(old.evidenceSources.length<8&&!old.evidenceSources.some(x=>x.sourceUrl===evidence.sourceUrl&&x.evidence===evidence.evidence))old.evidenceSources.push(evidence);
+    for(const extra of row.evidenceSources||[])if(old.evidenceSources.length<8&&!old.evidenceSources.some(x=>x.sourceUrl===extra.sourceUrl&&x.evidence===extra.evidence))old.evidenceSources.push(extra);
     if((ranks[row.confidence]??0)>(ranks[old.confidence]??0)){old.confidence=row.confidence;old.evidence=row.evidence;old.sourceUrl=sourceUrl;}
     if(row.documentedPublic)old.documentedPublic=true;
-    if(row.verification==='observed'){old.verification='observed';for(const field of ['status','contentType','resourceType','disposition','durationMs'])if(row[field]!=null)old[field]=row[field];}else if(row.verification==='attempted'&&old.verification!=='observed')old.verification='attempted';
+    if(row.verification==='observed'){old.verification='observed';for(const field of ['status','contentType','resourceType','disposition','durationMs','anonymousResponse','shape'])if(row[field]!=null)old[field]=row[field];}else if(row.verification==='attempted'&&old.verification!=='observed')old.verification='attempted';
   }
   // Merge unknown references into a single known method when unambiguous.
   for(const [key,row] of map){if(row.method!=='unknown')continue;const matches=[...map.values()].filter(x=>x.url===row.url&&x.method!=='unknown');if(matches.length===1){matches[0].evidenceSources.push(...row.evidenceSources.slice(0,Math.max(0,8-matches[0].evidenceSources.length)));map.delete(key);}}
