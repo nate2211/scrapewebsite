@@ -94,3 +94,56 @@ curl -i https://scrapewebsite.pages.dev/api/search -H 'Content-Type: application
 ```
 
 If a genuine outage remains, inspect `sources[].reason`, `sources[].httpStatus`, and `requestId` in the POST response and look for the corresponding request ID in Pages Functions logs. Search terms and secrets are not emitted in the failure logs. Tests use mocked network responses; production provider connectivity requires a staging or deployed smoke test. The returned archive excludes `.env`, `.git`, and IDE files.
+
+## V3 — Public web proxy and API workbench
+
+The existing `/scrape` page now includes a dedicated workbench above the original search/crawl pipeline. It uses same-origin POST requests to two new Pages Functions. These functions act as a **server-side HTTP proxy**: Cloudflare requests a public destination on behalf of the page and returns a JSON envelope, not executable remote HTML. No third-party proxy provider, browser extension, upstream API key or additional npm dependency is required. This is not an IP-rotation service, VPN, or browser automation service.
+
+### Use the workbench
+
+1. Enter a public website URL in **Proxy page inspector**, or select **Use current crawl URL**.
+2. Enable JavaScript inspection if desired, then select **Fetch & discover**. View source HTML, readable text, headings, structured JSON/JSON-LD, links, images, scripts, headers and redirects. The page parser uses Cloudflare HTMLRewriter in production; the existing lightweight extraction is a fallback for local Node testing. JavaScript is scanned as text, never executed.
+3. Review the discovered API references (URL, method hint, source, confidence). They are *unverified* until you explicitly test one; literal strings do not establish public authorization. Only use endpoints intended for anonymous read-only access. Select **Load GET** to populate the request builder, or paste a documented public endpoint.
+4. Add optional JSON query parameters and select **Send public GET request**. Inspect status, response body and selected headers. Export the inspection or response to a JSON file. A 401/403/429 is reported and never retried through alternate identities or bypass mechanisms.
+5. To calculate data, use a JSON path (`items.0.price`, `items.*.price`, or blank for the root) and operation `select`, `count`, `sum`, `average`, `min`, or `max`. Numeric operations accept finite JSON numbers, not numeric strings. No `eval`, arbitrary code execution, or mutation calls are provided.
+
+### Function contracts
+
+`POST /api/web-proxy`
+
+```json
+{"url":"https://example.com/","scanScripts":true}
+```
+
+Returns `ok`, `version`, `transport`, `page` (status, finalUrl, headers, redirects, bytes, kind, text, jsonValid, jsonData, elapsedMs, truncated), `document`, `candidates`, `scannedScripts`, and `warnings`.
+
+`POST /api/public-api`
+
+```json
+{"url":"https://api.open-meteo.com/v1/forecast","method":"GET","params":{"latitude":34.37,"longitude":-89.52,"hourly":"temperature_2m"},"operation":"average","path":"hourly.temperature_2m"}
+```
+
+Returns `ok`, `version`, `transport`, `page`, `computation`, `computationError`. `ok` means the tool completed, not that the upstream server returned a 2xx or valid JSON; always check `page.status`, `page.upstreamOk`, `page.jsonValid`, and `page.truncated`. These examples are illustrative and are not live service availability tests. To discover instead of request, pass `action: "discover"` to `/api/public-api` with a website URL.
+
+### Deployment and network safety
+
+Deploy using the original Cloudflare Pages project, build command `npm run build` and output directory `build`. Keep the `functions/` directory at the project root. The existing `public/_routes.json` already includes `/api/*`, so no route manifest change is required. `npm run start` alone serves React, not Pages Functions; use `npx wrangler pages dev build` after building to run the UI and server together. Existing bindings and secrets for legacy routes are still required where applicable.
+
+For a public-facing deployment, protect `/api/web-proxy` and `/api/public-api` with Cloudflare Access or equivalent authorization and rate limiting before enabling general destination access. The tool is an outbound fetch capability, and origin checks alone are not authentication. The new functions support these optional controls:
+
+- `PUBLIC_SCRAPE_ENABLED=false` disables the new routes.
+- `PUBLIC_SCRAPE_HOSTS=example.com,api.open-meteo.com,*.example.org` restricts outbound destinations and redirects to a comma-separated allowlist; use explicitly trusted domains in production. If unset, public DNS destinations are eligible.
+- `PUBLIC_SCRAPE_RATE_LIMIT` optionally binds a Cloudflare rate limiter exposing `.limit({key})`; configure it in the deployment if supported, or use WAF rate limiting. It is not provisioned automatically by this source archive.
+
+The routes accept only anonymous GET upstream; no custom request headers, credentials, cookies or request bodies are forwarded. Input is capped at 16 KiB; response bodies are capped at 1 MB per fetch, redirects at 3 per resource, JS inspection at 3 same-origin scripts, and the request deadline at 18 seconds. The proxy rejects IP literals, local/internal names, nonstandard ports, credential-like query parameters, private/reserved DNS addresses, HTTPS downgrades and self-targets. DNS checks are performed through public DNS-over-HTTPS, **but they do not pin Cloudflare's subsequent outbound DNS resolution**, so they are defense in depth, not a complete DNS-rebinding guarantee. For untrusted arbitrary destinations use a separately isolated egress service with DNS/IP pinning or restrict to trusted hosts. Respect website terms, published API limits and applicable permissions. Static inspection cannot see all runtime-generated URLs; it does not solve login gates, CAPTCHA, or anti-bot challenges.
+
+### Local verification
+
+```sh
+npm ci
+npm run test:server
+npm run build
+npx wrangler pages dev build
+```
+
+`npm run test:public-web` runs the dedicated proxy/API tests. The tests use mocked upstream and DNS responses; production Cloudflare HTMLRewriter and live network behavior require deployment testing. The original `.env` and Git history are intentionally not included in the V3 distribution; use the existing environment configuration and Cloudflare secrets rather than committing credentials.

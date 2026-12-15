@@ -1,3 +1,4 @@
+import PublicWebWorkbench from "../components/PublicWebWorkbench";
 import { useSearchParams } from "react-router-dom";
 import React, { useMemo, useRef, useState } from "react";
 import {
@@ -1178,6 +1179,9 @@ export default function Scrape() {
                 </Stack>
             }
         >
+            <Box sx={{ mb: 2.5 }}>
+                <PublicWebWorkbench seedUrl={extractedUrls[0] || ""} />
+            </Box>
             <Grid container spacing={2.5}>
                 <Grid item xs={12} lg={5}>
                     <Stack spacing={2.5}>

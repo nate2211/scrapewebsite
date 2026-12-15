@@ -23,7 +23,9 @@
     "build": "cross-env CI=false react-scripts build",
     "test": "react-scripts test",
     "eject": "react-scripts eject",
-    "test:search": "node --test tests/search.test.mjs"
+    "test:search": "node --test tests/search.test.mjs",
+    "test:public-web": "node --test tests/public-web.test.mjs",
+    "test:server": "node --test tests/*.test.mjs"
   },
   "eslintConfig": {
     "extends": [
