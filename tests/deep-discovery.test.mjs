@@ -19,8 +19,8 @@ test('static deep scan supports module preload, same-origin JSON, embedded frame
  assert.equal(r.coverage.declarativeOpenShadowTemplates,1);assert.equal(r.coverage.framesScanned,1);assert.equal(r.coverage.dataScanned,1);assert.equal(r.coverage.scriptsScanned,3);assert.ok(calls.every(u=>u.startsWith('https://example.com/')));
 });
 test('expanded script scan budget stays bounded and respects selected limits',async()=>{
- const html=Array.from({length:30},(_,i)=>`<script src="/s${i}.js"></script>`).join('');let count=0;
+ const html=Array.from({length:45},(_,i)=>`<script src="/s${i}.js"></script>`).join('');let count=0;
  const client={get:async u=>{count++;return {kind:count===1?'html':'script',text:count===1?html:'',finalUrl:u,upstreamOk:true,status:200};}};
- const r=await inspectPage(client,'https://example.com/',true,true,{scriptLimit:1000});assert.equal(count,19);assert.equal(r.coverage.scriptLimit,18);assert.equal(r.coverage.scriptsScanned,18);assert.ok(r.warnings.some(x=>x.includes('budget')));
+ const r=await inspectPage(client,'https://example.com/',true,true,{scriptLimit:1000});assert.equal(count,37);assert.equal(r.coverage.scriptLimit,36);assert.equal(r.coverage.scriptsScanned,36);assert.ok(r.warnings.some(x=>x.includes('budget')));
 });
 test('asset scan stops on upstream rate limiting',async()=>{const calls=[];const r=await inspectPage({get:async u=>{calls.push(u);return calls.length===1?{kind:'html',text:'<script src="/a.js"></script><script src="/b.js"></script><link rel="manifest" href="/manifest.json">',finalUrl:u,upstreamOk:true,status:200}:{kind:'error',text:'',finalUrl:u,status:429,upstreamOk:false};}},'https://example.com/',true,true);assert.equal(calls.length,2);assert.equal(r.coverage.dataScanned,0);});

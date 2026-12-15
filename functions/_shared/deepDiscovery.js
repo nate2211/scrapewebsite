@@ -33,7 +33,7 @@ export function mergeCandidates(...groups){
   return [...map.values()];
 }
 export function deepReferences(source, base, sourceUrl=base, kind='script'){
-  const out=[]; const seen=new Set(); const s=unescapeText(String(source).slice(0,1_000_000));
+  const out=[]; const seen=new Set(); const s=unescapeText(String(source).slice(0,2_000_000));
   const add=(raw,evidence,method='unknown',confidence='medium',force=false)=>{const url=safeReference(raw,base);if(!url||(!force&&!looksApi(url))||out.length>=200)return;const key=method+' '+url+' '+evidence;if(seen.has(key))return;seen.add(key);out.push({url,sourceUrl,evidence,method,confidence,verification:'unverified'});};
   // Constant-only expression evaluator: quoted strings, static templates, known simple constants, concatenation.
   // No eval, arbitrary property access, functions, or execution.
@@ -63,7 +63,7 @@ export function sourceMapCandidates(data,base,sourceUrl){if(!data||data.version!
 export function pageAssetReferences(html, base){
   const scripts=[], data=[], frames=[]; const origin=new URL(base).origin;
   const add=(list,raw)=>{const u=safeReference(raw,base);if(u&&new URL(u).origin===origin&&!list.includes(u)&&list.length<150)list.push(u);};
-  for(const m of String(html).slice(0,1_000_000).matchAll(/<(script|link|iframe)\b([^>]{0,4000})>/gi)){
+  for(const m of String(html).slice(0,2_000_000).matchAll(/<(script|link|iframe)\b([^>]{0,4000})>/gi)){
     const attrs=Object.create(null); for(const a of m[2].matchAll(/([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g))attrs[a[1].toLowerCase()]=a[2]??a[3]??a[4];
     const tag=m[1].toLowerCase(),rel=(attrs.rel||'').toLowerCase().split(/\s+/),type=attrs.type||'';
     if(tag==='script'&&attrs.src){if(/json/i.test(type))add(data,attrs.src);else add(scripts,attrs.src);}
@@ -75,10 +75,10 @@ export function pageAssetReferences(html, base){
 export function extraScriptReferences(code, base){
   const out=linkedScripts(code,base), origin=new URL(base).origin;
   const add=raw=>{if(!/^(?:https?:\/\/|\/|\.\.?\/|[\w.-]+\.m?js(?:\?|$))/i.test(raw))return;const u=safeReference(raw,base);if(u&&new URL(u).origin===origin&&!out.includes(u)&&out.length<100)out.push(u);};
-  for(const m of String(code).slice(0,1_000_000).matchAll(/['"]((?:https?:\/\/|\/|\.\.?\/|[\w.-]+\.m?js)[^'"\s<>]{0,500}\.m?js(?:\?[^'"\s<>]{0,200})?|[\w.-]+\.m?js(?:\?[^'"\s<>]{0,200})?)['"]/gi))add(m[1]);
+  for(const m of String(code).slice(0,2_000_000).matchAll(/['"]((?:https?:\/\/|\/|\.\.?\/|[\w.-]+\.m?js)[^'"\s<>]{0,500}\.m?js(?:\?[^'"\s<>]{0,200})?|[\w.-]+\.m?js(?:\?[^'"\s<>]{0,200})?)['"]/gi))add(m[1]);
   return out;
 }
 export function markupCoverage(html){
-  const text=String(html).slice(0,1_000_000);
+  const text=String(html).slice(0,2_000_000);
   return {declarativeOpenShadowTemplates:[...text.matchAll(/<template\b[^>]*\bshadowrootmode\s*=\s*(?:"open"|'open'|open\b)/gi)].length,templates:[...text.matchAll(/<template\b/gi)].length,embeddedJsonBlocks:[...text.matchAll(/<script\b[^>]*\btype\s*=\s*["'][^"']*json[^"']*["']/gi)].length};
 }

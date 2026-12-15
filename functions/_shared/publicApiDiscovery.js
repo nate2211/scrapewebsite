@@ -55,7 +55,7 @@ export function classifyAnonymousResponse(page) {
 // Explicit typed links are more useful than guessing from the URL spelling.
 export function publicDataLinks(html,base,sourceUrl=base){
   const rows=[];
-  for(const match of String(html).slice(0,1_000_000).matchAll(/<(a|link)\b([^>]{0,4000})>/gi)){
+  for(const match of String(html).slice(0,2_000_000).matchAll(/<(a|link)\b([^>]{0,4000})>/gi)){
     const attrs=Object.create(null);
     for(const a of match[2].matchAll(/([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g))attrs[a[1].toLowerCase()]=a[2]??a[3]??a[4];
     if(!attrs.href||!/^(?:application\/(?:[\w.+-]*\+json|json))(?:\s*;|$)/i.test(attrs.type||''))continue;

@@ -1,6 +1,6 @@
+import {inspectorLimits} from './inspectorLimits.js';
 import {safeReference, mergeCandidates, looksApi} from './deepDiscovery.js';
 import {referenceCategory, classifyAnonymousResponse} from './publicApiDiscovery.js';
-const bounded=(n,lo,hi,fallback)=>Math.min(hi,Math.max(lo,Number.isFinite(Number(n))?Math.floor(Number(n)):fallback));
 const restricted=/(?:^|\/)(?:admin|private|internal|login|logout|signin|signup|auth|oauth|account|session|token|checkout|cart|payment|delete|remove|unsubscribe|settings|download)(?:[/.]|$)/i;
 const asset=/\.(?:js|mjs|css|map|json|xml|zip|pdf|png|jpe?g|gif|svg|webp|mp[34]|woff2?|ico|gz)(?:$)/i;
 const decode=s=>String(s).replace(/&amp;|&#38;/gi,'&').replace(/&#x2f;/gi,'/');
@@ -18,7 +18,7 @@ export function navigationLinks(html,base,header=''){
   seen.add(u);if(rows.length<300)rows.push({url:u,score,relation:rel||'link'});
  }
  // Ignore script, style, and comment contents; they are not navigation.
- const text=String(html||'').slice(0,1_000_000).replace(/<!--[\s\S]*?-->|<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi,'');
+ const text=String(html||'').slice(0,2_000_000).replace(/<!--[\s\S]*?-->|<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi,'');
  for(const m of text.matchAll(/<(a|link)\b([^>]{0,4000})>/gi)){
   const attrs=Object.create(null);for(const a of m[2].matchAll(/([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g))attrs[a[1].toLowerCase()]=a[2]??a[3]??a[4];
   if(!attrs.href||Object.hasOwn(attrs,'download')||/json/i.test(attrs.type||''))continue;
@@ -47,22 +47,26 @@ export function rankReferences(rows){
  return rows.map(r=>{const category=r.method==='GET'&&nonRead.has(r.url)&&!r.documentedPublic?'ambiguous-method':referenceCategory(r);return {...r,category,score:(r.documentedPublic?80:category==='get-reference'?45:category==='unknown'?15:0)+(r.confidence==='high'?10:r.confidence==='medium'?5:0)+Math.min(10,(r.evidenceSources?.length||1)*2)};}).sort((a,b)=>b.score-a.score);
 }
 export async function crawlSite(client,seed,inspectPage,opts={}){
- const maxPages=bounded(opts.maxPages,1,6,4),maxDepth=bounded(opts.maxDepth,0,3,2),scriptLimit=bounded(opts.scriptLimit,1,5,3);
- const root=new URL(seed).origin;const visited=new Set(), queued=new Set([seed]), pages=[],edges=[],warnings=[],memo=new Map(),requests=[];let stopped='',cacheHits=0,candidates=[];
+ const limits=inspectorLimits(opts);const {maxPages,maxDepth,scriptLimit,requestLimit,totalBytes,contentChars}=limits;
+ const root=new URL(seed).origin;const visited=new Set(), queued=new Set([seed]), pages=[],edges=[],warnings=[],memo=new Map(),requests=[];let stopped='',cacheHits=0,candidates=[],receivedBytes=0,retainedChars=0,assetReserveSkips=0;
  let policy;
- try{const r=await client.get(root+'/robots.txt','crawl');requests.push({url:root+'/robots.txt',status:r.status,kind:'robots'});if(r.status===404||r.status===410)policy=robotsPolicy('');else if(r.upstreamOk&&!r.truncated&&r.kind==='text')policy=robotsPolicy(r.text);else stopped='robots.txt unavailable or not readable; crawl not started.';}catch{stopped='robots.txt could not be retrieved; crawl not started.';}
+ try{const r=await client.get(root+'/robots.txt','crawl');requests.push({url:root+'/robots.txt',status:r.status,kind:'robots',bytes:r.bytes??0});receivedBytes+=r.bytes??0;if(r.status===404||r.status===410)policy=robotsPolicy('');else if(r.upstreamOk&&!r.truncated&&r.kind==='text')policy=robotsPolicy(r.text);else stopped='robots.txt unavailable or not readable; crawl not started.';}catch{stopped='robots.txt could not be retrieved; crawl not started.';}
  if(policy?.delay>0)stopped='robots.txt specifies a crawl delay; use a slower external crawler.';
  const queue=[{url:seed,depth:0,parent:null,score:100}];
  const wrapped={async get(url,accept='auto'){
   if(stopped)throw new Error(stopped);
   const u=new URL(url);if(u.origin!==root||!policy?.allows(u.href))throw new Error('Outside crawl origin or disallowed by robots.txt.');
   const key=accept+' '+u.href;if(memo.has(key)){cacheHits++;return memo.get(key);}
-  if(requests.length>=27){stopped='Crawl request budget reached.';throw new Error(stopped);}
+  if(requests.length>=requestLimit||receivedBytes>=totalBytes){stopped='Crawl request budget reached.';throw new Error(stopped);}
+  // Keep slots for remaining page navigations. Cached assets consume no slots.
+  const used=client.stats?.().targetAttempts??requests.length;
+  const reserve=Math.max(0,maxPages-pages.length-1);
+  if(accept!=='auto'&&used>=requestLimit-reserve){assetReserveSkips++;throw new Error('Asset budget reserved for remaining page navigation.');}
   // Enforce same-origin redirects and robots policy at every hop in the real client.
   const result=await client.get(u.href,accept==='auto'?'crawl':accept,{origin:root,allows:policy.allows});
   if(new URL(result.finalUrl).origin!==root)throw new Error('Cross-origin crawl redirect blocked.');
   requests.push({url:u.href,finalUrl:result.finalUrl,status:result.status,kind:result.kind,bytes:result.bytes??0,truncated:!!result.truncated});
-  memo.set(key,result);
+  receivedBytes+=result.bytes??0;memo.set(key,result);
   if([401,403,429,503].includes(result.status))stopped=`Upstream HTTP ${result.status}; crawl stopped.`;
   return result;
  }};
@@ -70,18 +74,22 @@ export async function crawlSite(client,seed,inspectPage,opts={}){
   queue.sort((a,b)=>a.depth-b.depth||b.score-a.score);const item=queue.shift();if(visited.has(item.url))continue;visited.add(item.url);
   if(!policy?.allows(item.url)){warnings.push('A linked page was skipped by robots.txt.');continue;}
   try{
-   const r=await inspectPage(wrapped,item.url,opts.scanScripts!==false,true,{scriptLimit,inspectFrames:false,inspectData:opts.inspectData!==false});
+   const r=await inspectPage(wrapped,item.url,opts.scanScripts!==false,opts.deepScan!==false,{...limits,inspectFrames:opts.inspectFrames===true,inspectData:opts.inspectData!==false});
    const p=r.page;visited.add(p.finalUrl);const classification=p.jsonValid?classifyAnonymousResponse(p):null;
-   pages.push({url:item.url,finalUrl:p.finalUrl,parent:item.parent,depth:item.depth,status:p.status,kind:p.kind,title:r.document?.title||'',candidateCount:r.candidates.length,classification,coverage:r.coverage,warnings:r.warnings});
+   const allowance=Math.max(0,Math.min(contentChars,2_000_000-retainedChars));
+   const source=(p.text||'').slice(0,allowance);retainedChars+=source.length;
+   const doc=r.document;
+   const content={source,sourceTruncated:source.length<(p.text||'').length||!!p.truncated,readableText:(doc?.textPreview||'').slice(0,Math.min(100_000,allowance)),structuredData:JSON.stringify(doc?.structured??p.jsonData??null).slice(0,Math.min(100_000,allowance)),links:(doc?.links||[]).slice(0,200),images:(doc?.images||[]).slice(0,100),headings:(doc?.headings||[]).slice(0,100),headers:p.headers,redirects:p.redirects,scannedScripts:r.scannedScripts,scannedData:r.scannedData,scannedFrames:r.scannedFrames};
+   pages.push({content,url:item.url,finalUrl:p.finalUrl,parent:item.parent,depth:item.depth,status:p.status,kind:p.kind,title:r.document?.title||'',candidateCount:r.candidates.length,classification,coverage:r.coverage,warnings:r.warnings});
    candidates=mergeCandidates(candidates,r.candidates);
    if(item.depth<maxDepth&&p.kind==='html'&&p.upstreamOk&&!/\b(?:nofollow|none)\b/i.test(p.headers?.['x-robots-tag']||'')&&!/<meta\b(?=[^>]*\bname\s*=\s*["']?robots\b)(?=[^>]*\bcontent\s*=\s*["'][^"']*\b(?:nofollow|none)\b)[^>]*>/i.test(p.text)){
     for(const link of navigationLinks(p.text,r.document?.base||p.finalUrl,p.headers?.link)){
      if(new URL(link.url).origin!==root||!policy.allows(link.url))continue;
-     if(edges.length<300)edges.push({from:p.finalUrl,to:link.url,relation:link.relation});
-     if(queued.size<150&&!queued.has(link.url)&&!visited.has(link.url)){queued.add(link.url);queue.push({...link,depth:item.depth+1,parent:p.finalUrl});}
+     if(edges.length<600)edges.push({from:p.finalUrl,to:link.url,relation:link.relation});
+     if(queued.size<300&&!queued.has(link.url)&&!visited.has(link.url)){queued.add(link.url);queue.push({...link,depth:item.depth+1,parent:p.finalUrl});}
     }
    }
   }catch(e){warnings.push(`Page skipped: ${e.message}`);if(/budget|timed out|timeout/i.test(e.message))stopped=e.message;}
  }
- return {candidates:rankReferences(candidates),pages,edges,requests,warnings,coverage:{maxPages,maxDepth,scriptLimit,pagesScanned:pages.length,requestsMade:requests.length,cacheHits,queuedRemaining:queue.length,stopped:stopped|| (queue.length?'Page limit reached.':'Traversal complete.'),browserEvents:false}};
+ return {candidates:rankReferences(candidates),pages,edges,requests,warnings,coverage:{...limits,receivedBytes,retainedChars,assetReserveSkips,targetAttempts:client.stats?.().targetAttempts??requests.length,outboundCalls:client.stats?.().outboundCalls??null,pagesScanned:pages.length,requestsMade:requests.length,cacheHits,queuedRemaining:queue.length,stopped:stopped|| (queue.length?'Page limit reached.':'Traversal complete.'),browserEvents:false}};
 }

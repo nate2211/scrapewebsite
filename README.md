@@ -206,3 +206,19 @@ The new **Crawl & discover** workbench action calls `POST /api/site-crawl` with 
 - Adapted ideas from the supplied Python submanagers: NetworkSniffer header and JSON mining, bounded AccessibilityManager link extraction, response memoization, relation budgets and candidate ranking. The browser instrumentation, authenticated state, packet capture, signature removal, host swapping and access-denial retry features were not ported. Browser-local HAR and open Shadow DOM tools are unchanged.
 
 No new npm dependencies. `npm run test:server` passed 61 tests (54 existing, 7 new). Changed server modules passed Node syntax checks and the updated React component passed TypeScript JSX syntax parsing. Full production build, Cloudflare runtime and live Archive.org behavior were not verified in the packaging environment.
+
+## V8 — Proxy Inspector (replaces the separate V7 crawler panel)
+
+Open Scrape → **Proxy Inspector**. One URL, one action, and shared settings now drive both the previous single-page inspector and the multi-page crawler. Turn off **Crawl linked pages as part of inspection** to inspect only the initial page. Crawl results are shown in the same inspector; select a visited page and inspect its retained source, text, structured-data preview, links, images, headings, headers, scripts, data assets, frames, and coverage. Export the entire collected report. The public GET builder and browser-local evidence tools are retained.
+
+The following V8 ceilings supersede the earlier V7 limits: 20 pages, depth 6, 36 scripts, 6 linked source maps, 10 JSON assets, and 6 embedded frames per page; 40 target attempts including redirects and robots.txt, 48 total outbound calls including DNS, 2 MB per response and 12 MB aggregate response bytes. The UI exposes these settings, with conservative defaults. The 25-second deadline remains. Some request slots are reserved for remaining page navigations; all asset limits are ceilings, not promises. Source retention is selectable up to 500,000 characters per page and capped at 2 million characters across the report. Other page fields have their own preview limits. The HTML and script scanner can inspect up to 2 MB of fetched text; browser-local evidence retains its existing independent limits.
+
+Use `POST /api/web-proxy` with `action: "crawl"` for traversal or `action: "discover"` for single-page inspection. The old `/api/site-crawl` route remains compatible. Example:
+
+```json
+{"url":"https://archive.org/","action":"crawl","maxPages":12,"maxDepth":4,"scanScripts":true,"deepScan":true,"scriptLimit":18,"mapLimit":3,"dataLimit":6,"frameLimit":3,"inspectData":true,"inspectFrames":true,"requestLimit":40,"responseBytes":2000000,"totalBytes":12000000,"contentChars":250000}
+```
+
+Crawls use the final canonical origin, follow published same-origin navigation and pagination links, respect robots.txt, and stop on upstream denials/throttling. No guessed endpoints, credential replay, or remote browser service. The proxy trace records proxy requests only, not arbitrary browser traffic. Anonymous JSON observations do not establish permission for unrestricted use. Configure deployment rate limits and isolated egress for a public proxy.
+
+Validation: `npm run test:server` (66 tests), including V8 route dispatch, larger budgets, navigation reserve, per-page content, and byte limits. JSX parsed with TypeScript's JSX parser. Full CRA production build and live Cloudflare execution were not verified in this environment.
