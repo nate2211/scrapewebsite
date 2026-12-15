@@ -174,3 +174,9 @@ The V4 rendered API sniffer, `/api/api-sniffer`, Playwright CLI collector and it
 ### Verification
 
 `npm run test:server` covers existing search, proxy, expanded static discovery and browser evidence normalization with mocked upstream responses. Syntax parsing is separate from a full React build. Live browser collection, Cloudflare deployment and production HTMLRewriter behavior require local/deployed testing.
+
+## V5.1 — Cloudflare production build hotfix
+
+Fixed the React App ESLint `no-restricted-globals` error in `src/utils/pageObservation.mjs` by using `window.location.origin` for the same-origin iframe comparison. The downloadable observer is regenerated from the corrected module. Removed the unsupported top-level `[secrets]` table from `wrangler.toml`; retain existing secret values (including `YOUTUBE_API_KEY` for the legacy YouTube integration) in Cloudflare Pages project settings. KV and D1 bindings are unchanged. No ESLint rules were disabled and package dependencies were not changed.
+
+Run `npm ci`, `npm run test:server`, then `npm run build` before deploying. The production dependency installation and build were not verified in the hotfix environment. The dependency vulnerability warnings in the deployment log are separate from the compilation error and require a dedicated dependency audit.

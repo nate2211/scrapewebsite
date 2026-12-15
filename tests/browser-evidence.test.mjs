@@ -9,3 +9,13 @@ test('browser observer walks open shadow roots and records current document timi
  const win={performance:{getEntriesByType:()=>[{name:'https://example.com/api/live?limit=5',initiatorType:'fetch',duration:12.4}]}};
  const oldDoc=globalThis.document,oldWin=globalThis.window;try{globalThis.document=doc;globalThis.window=win;const report=collectRenderedReferences();assert.equal(report.coverage.shadows,1);assert.ok(report.candidates.some(x=>x.url.endsWith('/api/shadow')&&x.verification==='unverified'));assert.ok(report.candidates.some(x=>x.url.endsWith('/api/live')&&x.verification==='observed'));}finally{if(oldDoc===undefined)delete globalThis.document;else globalThis.document=oldDoc;if(oldWin===undefined)delete globalThis.window;else globalThis.window=oldWin;}
 });
+
+test('observer uses explicit window.location and visits same-origin frames only',()=>{
+ const leaf=url=>({tagName:'DIV',getAttributeNames:()=>['data-endpoint'],getAttribute:()=>url,childNodes:[]});
+ const perf={getEntriesByType:()=>[]};
+ const frame=(origin,url)=>({tagName:'IFRAME',getAttributeNames:()=>[],childNodes:[],contentDocument:{location:{origin},baseURI:origin+'/',querySelectorAll:()=>[leaf(url)],defaultView:{performance:perf}}});
+ const doc={baseURI:'https://example.com/',querySelectorAll:()=>[frame('https://example.com','/api/frame'),frame('https://other.example','/api/excluded')]};
+ const win={location:{origin:'https://example.com'},performance:perf};
+ const oldDoc=globalThis.document,oldWin=globalThis.window;try{globalThis.document=doc;globalThis.window=win;const report=collectRenderedReferences();assert.equal(report.coverage.frames,1);assert.ok(report.candidates.some(x=>x.url==='https://example.com/api/frame'));assert.ok(!report.candidates.some(x=>x.url.endsWith('/api/excluded')));}finally{if(oldDoc===undefined)delete globalThis.document;else globalThis.document=oldDoc;if(oldWin===undefined)delete globalThis.window;else globalThis.window=oldWin;}
+ assert.match(observationScript(),/===window\.location\.origin/);
+});
