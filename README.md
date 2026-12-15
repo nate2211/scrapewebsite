@@ -95,7 +95,7 @@ curl -i https://scrapewebsite.pages.dev/api/search -H 'Content-Type: application
 
 If a genuine outage remains, inspect `sources[].reason`, `sources[].httpStatus`, and `requestId` in the POST response and look for the corresponding request ID in Pages Functions logs. Search terms and secrets are not emitted in the failure logs. Tests use mocked network responses; production provider connectivity requires a staging or deployed smoke test. The returned archive excludes `.env`, `.git`, and IDE files.
 
-## V3 — Public web proxy and API workbench
+## V5 — Public web proxy and API workbench
 
 The existing `/scrape` page now includes a dedicated workbench above the original search/crawl pipeline. It uses same-origin POST requests to two new Pages Functions. These functions act as a **server-side HTTP proxy**: Cloudflare requests a public destination on behalf of the page and returns a JSON envelope, not executable remote HTML. No third-party proxy provider, browser extension, upstream API key or additional npm dependency is required. This is not an IP-rotation service, VPN, or browser automation service.
 
@@ -135,7 +135,7 @@ For a public-facing deployment, protect `/api/web-proxy` and `/api/public-api` w
 - `PUBLIC_SCRAPE_HOSTS=example.com,api.open-meteo.com,*.example.org` restricts outbound destinations and redirects to a comma-separated allowlist; use explicitly trusted domains in production. If unset, public DNS destinations are eligible.
 - `PUBLIC_SCRAPE_RATE_LIMIT` optionally binds a Cloudflare rate limiter exposing `.limit({key})`; configure it in the deployment if supported, or use WAF rate limiting. It is not provisioned automatically by this source archive.
 
-The routes accept only anonymous GET upstream; no custom request headers, credentials, cookies or request bodies are forwarded. Input is capped at 16 KiB; response bodies are capped at 1 MB per fetch, redirects at 3 per resource, JS inspection at 3 same-origin scripts, and the request deadline at 18 seconds. The proxy rejects IP literals, local/internal names, nonstandard ports, credential-like query parameters, private/reserved DNS addresses, HTTPS downgrades and self-targets. DNS checks are performed through public DNS-over-HTTPS, **but they do not pin Cloudflare's subsequent outbound DNS resolution**, so they are defense in depth, not a complete DNS-rebinding guarantee. For untrusted arbitrary destinations use a separately isolated egress service with DNS/IP pinning or restrict to trusted hosts. Respect website terms, published API limits and applicable permissions. Static inspection cannot see all runtime-generated URLs; it does not solve login gates, CAPTCHA, or anti-bot challenges.
+The routes accept only anonymous GET upstream; no custom request headers, credentials, cookies or request bodies are forwarded. Input is capped at 16 KiB; response bodies are capped at 1 MB per fetch, redirects at 3 per resource, basic JS inspection at 3 same-origin scripts, deep inspection at 18 scripts plus bounded linked assets, 32 upstream HTTP attempts total, and the request deadline at 25 seconds. The proxy rejects IP literals, local/internal names, nonstandard ports, credential-like query parameters, private/reserved DNS addresses, HTTPS downgrades and self-targets. DNS checks are performed through public DNS-over-HTTPS, **but they do not pin Cloudflare's subsequent outbound DNS resolution**, so they are defense in depth, not a complete DNS-rebinding guarantee. For untrusted arbitrary destinations use a separately isolated egress service with DNS/IP pinning or restrict to trusted hosts. Respect website terms, published API limits and applicable permissions. Static inspection cannot see all runtime-generated URLs; it does not solve login gates, CAPTCHA, or anti-bot challenges.
 
 ### Local verification
 
@@ -146,36 +146,31 @@ npm run build
 npx wrangler pages dev build
 ```
 
-`npm run test:public-web` runs the dedicated proxy/API tests. The tests use mocked upstream and DNS responses; production Cloudflare HTMLRewriter and live network behavior require deployment testing. The original `.env` and Git history are intentionally not included in the V3 distribution; use the existing environment configuration and Cloudflare secrets rather than committing credentials.
+`npm run test:public-web` runs the dedicated proxy/API tests. The tests use mocked upstream and DNS responses; production Cloudflare HTMLRewriter and live network behavior require deployment testing. The original `.env` and Git history are intentionally not included in the distribution; use the existing environment configuration and Cloudflare secrets rather than committing credentials.
 
-## V4 — Deep API discovery and rendered sniffer
 
-The existing V3 proxy and anonymous GET/JSON computation engine are preserved. The Scrape page now includes a **Deep static discovery** switch and **Rendered API sniffer** button. No extra dependency is required for the Pages Functions or React workbench.
+## V5 — Operator-independent API discovery
 
-### Deep static discovery
+The V4 rendered API sniffer, `/api/api-sniffer`, Playwright CLI collector and its npm command were removed. The Scrape workbench no longer uses `BROWSER_SNIFFER_HOSTS`, `SNIFFER_ALLOWED_ORIGINS`, Cloudflare Browser Run credentials or a remote browser service. Browser Run secrets are no longer declared required in Wrangler. The pre-existing separate Browser page and its legacy optional rendering route are retained; those features are not dependencies of the Scrape workbench. Other pre-existing integrations may still need their own credentials.
 
-`POST /api/web-proxy` with `{"url":"https://your-site.com/","scanScripts":true,"deepScan":true}` examines source HTML, data attributes, embedded JSON, API-like literals, simple constant concatenations/template strings, `new URL`, fetch/axios/XHR/WebSocket/EventSource references, same-origin module imports and explicitly linked service-worker scripts. It also examines embedded `sourcesContent` in up to two explicitly linked same-origin source maps. It does not execute downloaded code, guess source-map URLs, retrieve arbitrary original source files, or extract credentials. Static expressions are conservative heuristic matching, not a complete JavaScript AST interpreter. References are unverified and can include false positives. Only existing safe public GET request functionality is used for replay; other methods are displayed as evidence, not automatically executed.
+### Expanded static discovery
 
-Deep scanning is bounded by seven scripts, two maps, 12 upstream HTTP requests including redirects, one MB per response and the existing 18-second timeout. Some pages will exceed those limits. Cross-origin script fetching is not enabled. Provenance and HTTP method are retained; query strings are not stripped during deduplication. Credential-like query URLs and obvious sensitive routes are excluded from the new discovery engine. The existing raw source inspector still displays upstream public HTML as received; handle exports responsibly.
-
-### Cloudflare rendered API sniffer
-
-Set `BROWSER_SNIFFER_HOSTS` as a comma-separated list of exact HTTPS hostnames you own or are authorized to test (no wildcards). It is disabled by default. Configure the existing `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_BROWSER_TOKEN` secrets; optionally configure `PUBLIC_SCRAPE_HOSTS` to restrict static requests and `PUBLIC_SCRAPE_RATE_LIMIT` if available. Protect the routes with Cloudflare Access and appropriate rate limiting before exposing the service. The existing Browser Run snapshot route is reused; its network environment is managed by Cloudflare, and the host allowlist checks the initial and reported final page URL, not every browser subresource or redirect. Do not use it for untrusted browser targets. One snapshot per invocation is requested, with the existing rate-limit retry behavior. Browser quotas apply.
-
-`POST /api/api-sniffer` with `{"url":"https://your-site.com/"}` returns endpoint candidates, coverage and warnings, not a screenshot. Rendered inspection traverses regular DOM, open shadow roots, accessible same-origin frames, data attributes, embedded JSON and text, and browser Resource Timing entries (fetch/XHR/beacon and API-looking resources). Resource Timing is not live interception: HTTP methods, POST bodies, WebSocket frames and all resource requests are not available via this path. The snapshot may omit late requests or fail to inject the script. Closed shadow roots and cross-origin frame contents are not accessed. No login or challenge bypass is attempted.
-
-### Optional local Playwright collector (Windows PowerShell)
-
-```powershell
-npm ci
-npm install --no-save --package-lock=false playwright
-npx playwright install chromium
-$env:SNIFFER_ALLOWED_ORIGINS = "https://your-site.com"
-npm run sniff:browser -- https://your-site.com/ capture.json
+```json
+{"url":"https://example.com/","scanScripts":true,"deepScan":true,"scriptLimit":18,"inspectFrames":true,"inspectData":true}
 ```
 
-Add explicitly authorized HTTPS origins separated by commas when a site uses multiple API/static origins. The optional CLI attaches request/response listeners before navigation and records method, resource type, URL and available response status/content type, plus DOM and resource timing references. It uses a fresh anonymous context, blocks service workers, redirects, WebSocket connections and non-GET/HEAD requests; attempted calls are labeled separately. It does not collect cookies, auth headers, request/response bodies or socket messages. Do not run on sites you do not have permission to test; the origin allowlist is not a substitute for a network-level egress firewall. The local report can be imported into the Scrape page using **Import local Playwright capture**. The CLI is optional and is not deployed to Pages. It requires a recent Playwright release supporting `routeWebSocket`.
+- Scan 3, 7, 12 or 18 same-origin scripts, including explicit module preloads, script preloads, imports, service-worker registration references and literal JavaScript asset references. Do not execute downloaded code or invent chunk URLs.
+- Inspect up to three explicitly linked same-origin source maps, four linked JSON/manifest assets and three explicitly embedded same-origin frame documents, with a shared 32 HTTP-attempt limit including redirects and a 25-second deadline. The frame pass is one level. Responses are capped at 1 MB each. Upstream 429 stops the asset passes.
+- Find endpoint candidates in embedded JSON, data attributes, templates, simple constant expressions and declarative open shadow markup. The static scan cannot instantiate JavaScript-created shadow roots or observe runtime requests. Relative API references in frame scripts use their owning document base.
+- Use the coverage tab to see budgets, discovered script counts, maps, frames, data assets and declarative shadow templates. Coverage is bounded; not every script or request is guaranteed to be discovered.
+
+### Browser-local observations and HAR import
+
+1. **Inspect current tab** walks the ScrapeWebsite tab's ordinary DOM, open shadow roots, declarative open templates and accessible same-origin frames. It reads available Resource Timing entries. It cannot read an unrelated cross-origin target tab.
+2. For a permitted public target, open a fresh anonymous tab. The optional **Download local DOM observer** button provides readable standalone JavaScript that you may inspect and execute in that target's developer console. It downloads a JSON report on the target tab without uploading or sending any request. Import the report in the workbench. No service credentials or installation are needed. Do not run on authenticated pages. Closed shadow roots and cross-origin frames cannot be inspected.
+3. To see actual browser request methods/statuses, use the target tab's DevTools Network panel, reload, and export a HAR (prefer sanitized HAR). Import locally via **Import HAR / observation JSON**. This is imported recorded evidence, not live interception from the ScrapeWebsite origin. The importer retains URL paths, method, status, resource type and timing, omitting query strings, headers, bodies and cookies; URLs may still contain sensitive identifiers in their paths, so use anonymous public sessions and review before sharing. Import does not upload the file. The cap is 10 MB and 500 candidate rows. Use Clear evidence to reset the import.
+4. Static candidates, browser-local Resource Timing and imported HAR are distinguished from anonymous access verification. Only manually selected GET/unknown candidates are eligible for the public GET builder. No arbitrary replay, authenticated session forwarding or WebSocket message capture is implemented. Query values removed from imported evidence must be entered manually if needed for a documented public API.
 
 ### Verification
 
-`npm run test:server` covers original search and proxy functionality, deep discovery, bounded script/import/map traversal, sanitized references and mocked rendered endpoint integration. The browser snapshot test uses simulated Cloudflare output; actual Cloudflare rendering, Playwright execution and the full React build require installed dependencies and a configured environment. No live site was crawled during verification.
+`npm run test:server` covers existing search, proxy, expanded static discovery and browser evidence normalization with mocked upstream responses. Syntax parsing is separate from a full React build. Live browser collection, Cloudflare deployment and production HTMLRewriter behavior require local/deployed testing.

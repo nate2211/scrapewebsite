@@ -2,6 +2,8 @@ import React, {useEffect, useRef, useState} from 'react';
 import {Alert, Box, Button, Chip, Divider, FormControlLabel, Grid, MenuItem, Paper, Stack, Switch, TextField, Typography} from '@mui/material';
 import {DataObjectRounded, PublicRounded, DownloadRounded, SearchRounded} from '@mui/icons-material';
 import {GlassCard} from './components';
+import {collectRenderedReferences} from '../utils/pageObservation.mjs';
+import {normalizeCapture} from '../utils/captureImport.mjs';
 
 const operations = ['select','count','sum','average','min','max'];
 const preview = (value) => typeof value === 'string' ? value : JSON.stringify(value,null,2) ?? '';
@@ -17,7 +19,10 @@ export default function PublicWebWorkbench({seedUrl=''}) {
   const [apiUrl,setApiUrl]=useState('');
   const [scanScripts,setScanScripts]=useState(true);
   const [deepScan,setDeepScan]=useState(true);
-  const [rendered,setRendered]=useState(null);
+  const [capture,setCapture]=useState(null);
+  const [scriptLimit,setScriptLimit]=useState(18);
+  const [inspectFrames,setInspectFrames]=useState(true);
+  const [inspectData,setInspectData]=useState(true);
   const [params,setParams]=useState('{}');
   const [operation,setOperation]=useState('select');
   const [path,setPath]=useState('');
@@ -35,30 +40,30 @@ export default function PublicWebWorkbench({seedUrl=''}) {
     const target=(override || (type==='api'?apiUrl:pageUrl)).trim();
     if(!target){setError('Enter a complete HTTP or HTTPS URL.');return;}
     let body={url:target};
-    if(type==='inspect'){body.scanScripts=scanScripts;body.deepScan=deepScan;setInspection(null);setRendered(null);setTab('summary');}
-    else if(type==='render'){setRendered(null);}
+    if(type==='inspect'){body.scanScripts=scanScripts;body.deepScan=deepScan;body.scriptLimit=scriptLimit;body.inspectFrames=inspectFrames;body.inspectData=inspectData;setInspection(null);setTab('summary');}
     else {
       try {const parsed=JSON.parse(params);if(!parsed||typeof parsed!=='object'||Array.isArray(parsed))throw new Error('Expected an object.');body={...body,method:'GET',params:parsed,operation,path};} catch(e){setError(`Invalid query parameters: ${e.message}`);return;}
       setResult(null);
     }
     const current=new AbortController();controller.current=current;setBusy(type);
     try {
-      const response=await fetch(type==='inspect'?'/api/web-proxy':type==='render'?'/api/api-sniffer':'/api/public-api',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:current.signal});
+      const response=await fetch(type==='inspect'?'/api/web-proxy':'/api/public-api',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:current.signal});
       const data=await response.json().catch(()=>{throw new Error(`Unexpected server response (HTTP ${response.status}). Check that Pages Functions are deployed.`);});
       if(!response.ok||!data.ok)throw new Error(data.error||`HTTP ${response.status}`);
-      if(type==='inspect')setInspection(data);else if(type==='render')setRendered(data);else setResult(data);
+      if(type==='inspect')setInspection(data);else setResult(data);
     } catch(e){setError(e.name==='AbortError'?'Request cancelled.':e.message);} finally {if(controller.current===current){controller.current=null;setBusy('');}}
   }
-  async function importCapture(file){if(!file)return;try{if(file.size>2_000_000)throw new Error('Capture exceeds 2 MB.');const report=JSON.parse(await file.text());if(!Array.isArray(report.candidates)||report.candidates.length>500)throw new Error('Invalid capture report.');const rows=report.candidates.filter(c=>c&&typeof c.url==='string'&&c.url.length<=2048&&typeof c.method==='string'&&typeof c.evidence==='string'&&/^https?:|^wss?:/.test(c.url));setRendered({...report,candidates:rows,warnings:Array.isArray(report.warnings)?report.warnings.filter(w=>typeof w==='string').slice(0,10):[]});setError('');}catch(e){setError(e.message);}}
+  async function importCapture(file){if(!file)return;try{if(file.size>10_000_000)throw new Error('Capture exceeds 10 MB.');setCapture(normalizeCapture(JSON.parse(await file.text())));setError('');}catch(e){setError(e.message);}}
+  function observeCurrentTab(){try{setCapture(normalizeCapture(collectRenderedReferences()));setError('');}catch(e){setError(e.message);}}
   function loadCandidate(url){setApiUrl(url);setParams('{}');setResult(null);}
-  const allCandidates=Array.from(new Map([...(inspection?.candidates||[]),...(rendered?.candidates||[])].map(c=>[`${c.method} ${c.url}`,c])).values());
+  const allCandidates=Array.from(new Map([...(inspection?.candidates||[]),...(capture?.candidates||[])].map(c=>[`${c.method} ${c.url}`,c])).values());
   const candidates=allCandidates.filter(c=>`${c.url} ${c.evidence} ${c.confidence} ${c.method} ${c.verification}`.toLowerCase().includes(filter.toLowerCase()));
   const page=inspection?.page;
   const output=result?.page;
   const status=(p)=>p&&<Stack direction="row" flexWrap="wrap" gap={0.75} alignItems="center"><Chip size="small" label={`HTTP ${p.status}`} color={p.upstreamOk?'success':'warning'}/><Chip size="small" label={p.kind}/><Chip size="small" label={`${p.bytes.toLocaleString()} bytes`}/><Chip size="small" label={`${p.elapsedMs} ms`}/>{p.truncated&&<Chip size="small" color="warning" label="Truncated"/>}{p.reason&&<Chip size="small" color="warning" label={p.reason.replaceAll('_',' ')}/>}</Stack>;
   return <GlassCard><Stack spacing={2.2}>
     <Stack direction="row" justifyContent="space-between" alignItems="center" flexWrap="wrap" gap={1}>
-      <Box><Typography variant="overline" color="primary">Advanced scrape tools · V4</Typography><Typography variant="h5" fontWeight={900}>Public web proxy & API workbench</Typography><Typography color="text.secondary">Fetch source HTML from the server, discover public endpoint references in scripts, rendered DOM and resource timing, and inspect anonymous GET responses without browser CORS restrictions.</Typography></Box>
+      <Box><Typography variant="overline" color="primary">Advanced scrape tools · V5</Typography><Typography variant="h5" fontWeight={900}>Public web proxy & API workbench</Typography><Typography color="text.secondary">Fetch source HTML from the server, discover public endpoint references in scripts, embedded data and browser-local observations, and inspect anonymous GET responses without browser CORS restrictions.</Typography></Box>
       {busy&&<Button color="warning" variant="outlined" onClick={()=>controller.current?.abort()}>Cancel</Button>}
     </Stack>
     {error&&<Alert severity="error">{error}</Alert>}
@@ -68,18 +73,16 @@ export default function PublicWebWorkbench({seedUrl=''}) {
         <TextField size="small" fullWidth label="Website URL" placeholder="https://example.com" value={pageUrl} onChange={e=>setPageUrl(e.target.value)}/>
         {seedUrl&&<Button size="small" onClick={()=>setPageUrl(seedUrl)} disabled={!!busy}>Use current crawl URL</Button>}
         <FormControlLabel control={<Switch checked={scanScripts} onChange={e=>setScanScripts(e.target.checked)}/>} label="Inspect same-origin JavaScript files"/>
-        <FormControlLabel control={<Switch checked={deepScan} onChange={e=>setDeepScan(e.target.checked)}/>} label="Deep static discovery (7 scripts, 2 linked source maps)"/>
-        <Button variant="outlined" disabled={!!busy} onClick={()=>run('render')}>{busy==='render'?'Rendering…':'Rendered API sniffer'}</Button>
-        <Typography variant="caption" color="text.secondary">Rendered discovery requires an operator-approved host and Cloudflare Browser Run. Resource Timing is not full request interception.</Typography>
-        <Button component="label" size="small" disabled={!!busy}>Import local Playwright capture<input hidden type="file" accept="application/json,.json" onChange={e=>{importCapture(e.target.files?.[0]);e.target.value='';}}/></Button>
-        {rendered&&<><Alert severity="info">{rendered.candidates.length} rendered references · {rendered.coverage?.shadows||0} open shadow roots · {rendered.coverage?.frames||0} same-origin frames</Alert>{rendered.warnings?.map((w,i)=><Alert key={i} severity="warning">{w}</Alert>)}<Button size="small" onClick={()=>saveJson(rendered,'rendered-api-discovery.json')}>Export rendered discovery</Button></>}
+        <FormControlLabel control={<Switch checked={deepScan} onChange={e=>setDeepScan(e.target.checked)}/>} label="Deep static discovery"/>
+        {deepScan&&<><TextField size="small" select label="Same-origin script budget" value={scriptLimit} onChange={e=>setScriptLimit(Number(e.target.value))}>{[3,7,12,18].map(n=><MenuItem key={n} value={n}>{n} scripts</MenuItem>)}</TextField><FormControlLabel control={<Switch checked={inspectFrames} onChange={e=>setInspectFrames(e.target.checked)}/>} label="Inspect up to 3 explicitly embedded same-origin frames"/><FormControlLabel control={<Switch checked={inspectData} onChange={e=>setInspectData(e.target.checked)}/>} label="Inspect up to 4 explicitly linked JSON assets"/><Typography variant="caption" color="text.secondary">Follows module preloads, linked scripts, imports and up to 3 linked source maps. No Browser Run or operator host setting needed.</Typography></>}
         <Button variant="contained" startIcon={<SearchRounded/>} disabled={!!busy} onClick={()=>run('inspect')}>{busy==='inspect'?'Fetching…':'Fetch & discover'}</Button>
         {page&&<><Divider/>{status(page)}<Typography variant="caption" sx={{overflowWrap:'anywhere'}}>Final URL: {page.finalUrl}</Typography>
+          <Typography variant="caption">Scripts {inspection.coverage?.scriptsScanned||0} · maps {inspection.coverage?.mapsScanned||0} · data assets {inspection.coverage?.dataScanned||0} · frames {inspection.coverage?.framesScanned||0} · declarative shadow templates {inspection.coverage?.declarativeOpenShadowTemplates||0}</Typography>
           {inspection.warnings?.map((w,i)=><Alert key={i} severity="warning">{w}</Alert>)}
           {page.kind==='html'&&<><Typography fontWeight={700}>{inspection.document?.title||'Untitled page'}</Typography><Typography variant="body2">{inspection.document?.description}</Typography><Stack direction="row" gap={1} flexWrap="wrap"><Chip size="small" label={`${inspection.document?.links?.length||0} links`}/><Chip size="small" label={`${inspection.document?.scripts?.length||0} scripts`}/><Chip size="small" label={`${inspection.candidates?.length||0} API hints`}/></Stack></>}
           {page.kind==='error'&&<Alert severity="warning">The upstream server did not allow or complete this request. No access controls are bypassed.</Alert>}
-          <TextField size="small" select label="Inspect response" value={tab} onChange={e=>setTab(e.target.value)}>{['summary','readable text','source','structured data','links','images','scripts','headers'].map(x=><MenuItem key={x} value={x}>{x}</MenuItem>)}</TextField>
-          <CodePreview value={tab==='source'?page.text:tab==='readable text'?inspection.document?.textPreview||page.text:tab==='images'?inspection.document?.images||[]:tab==='structured data'?inspection.document?.structured||page.jsonData:tab==='links'?inspection.document?.links||[]:tab==='scripts'?inspection.scannedScripts:tab==='headers'?{headers:page.headers,redirects:page.redirects}:{headings:inspection.document?.headings||[],contentType:page.contentType,redirects:page.redirects,jsonValid:page.jsonValid}}/>
+          <TextField size="small" select label="Inspect response" value={tab} onChange={e=>setTab(e.target.value)}>{['summary','readable text','source','structured data','links','images','scripts','linked assets','coverage','headers'].map(x=><MenuItem key={x} value={x}>{x}</MenuItem>)}</TextField>
+          <CodePreview value={tab==='source'?page.text:tab==='readable text'?inspection.document?.textPreview||page.text:tab==='images'?inspection.document?.images||[]:tab==='structured data'?inspection.document?.structured||page.jsonData:tab==='links'?inspection.document?.links||[]:tab==='scripts'?inspection.scannedScripts:tab==='linked assets'?{data:inspection.scannedData,frames:inspection.scannedFrames}:tab==='coverage'?inspection.coverage:tab==='headers'?{headers:page.headers,redirects:page.redirects}:{headings:inspection.document?.headings||[],contentType:page.contentType,redirects:page.redirects,jsonValid:page.jsonValid}}/>
           <Button size="small" startIcon={<DownloadRounded/>} onClick={()=>saveJson(inspection,'proxy-inspection.json')}>Export inspection</Button>
         </>}
       </Stack></Paper></Grid>
@@ -104,10 +107,11 @@ export default function PublicWebWorkbench({seedUrl=''}) {
         </>}
       </Stack></Paper></Grid>
     </Grid>
-    {(inspection||rendered)&&<Stack spacing={1}><Divider/><Typography variant="h6" fontWeight={800}>Discovered endpoint references ({allCandidates.length})</Typography>
+    <Paper variant="outlined" sx={{p:2}}><Stack spacing={1.3}><Typography variant="h6" fontWeight={800}>Browser-local network & DOM evidence</Typography><Typography variant="body2" color="text.secondary">Inspect this tab's open shadow roots, accessible same-origin frames and Resource Timing, or import an anonymous target tab's DevTools HAR. Cross-origin target documents cannot be inspected directly from ScrapeWebsite; no remote browser service is used.</Typography><Stack direction={{xs:'column',sm:'row'}} gap={1}><Button variant="outlined" disabled={!!busy} onClick={observeCurrentTab}>Inspect current tab</Button><Button variant="outlined" component="label" disabled={!!busy}>Import HAR / observation JSON<input hidden type="file" accept=".har,.json,application/json" onChange={e=>{importCapture(e.target.files?.[0]);e.target.value='';}}/></Button><Button size="small" component="a" href="/scrapewebsite-local-observer.js" download>Download local DOM observer</Button></Stack><Typography variant="caption" color="text.secondary">Use an anonymous tab on a permitted site. The optional readable observer runs there only when you execute it, downloads metadata locally, and does not upload it. Import that JSON here. HAR import reads request metadata only; never uploads the file.</Typography>{capture&&<><Alert severity="info">{capture.candidates.length} references · {capture.coverage.source} · {capture.coverage.shadows} open shadow roots · {capture.coverage.frames} accessible frames</Alert><Stack direction="row" gap={1}><Button size="small" onClick={()=>saveJson(capture,'browser-evidence.json')}>Export sanitized evidence</Button><Button size="small" onClick={()=>setCapture(null)}>Clear evidence</Button></Stack></>}</Stack></Paper>
+    {(inspection||capture)&&<Stack spacing={1}><Divider/><Typography variant="h6" fontWeight={800}>Discovered endpoint references ({allCandidates.length})</Typography>
       <Typography variant="body2" color="text.secondary">Static candidates are unverified. Observed means the browser reported a resource, not that anonymous replay is permitted. Load one into the request builder and confirm it is intended for anonymous read-only access before sending a request.</Typography>
       <TextField size="small" label="Filter candidates" value={filter} onChange={e=>setFilter(e.target.value)}/>
-      {candidates.length===0&&<Typography color="text.secondary">No matching API references. Try deep static discovery or a rendered capture on an approved website.</Typography>}
+      {candidates.length===0&&<Typography color="text.secondary">No matching API references. Try a larger static scan or import browser-local evidence.</Typography>}
       <Box sx={{maxHeight:420,overflow:'auto'}}><Stack spacing={1}>{candidates.map(c=><Paper key={`${c.method} ${c.url}`} variant="outlined" sx={{p:1.2}}><Stack direction={{xs:'column',sm:'row'}} alignItems={{sm:'center'}} gap={1} justifyContent="space-between"><Box sx={{minWidth:0}}><Typography variant="body2" fontWeight={700} sx={{overflowWrap:'anywhere'}}>{c.url}</Typography><Typography variant="caption" color="text.secondary" sx={{overflowWrap:'anywhere',display:'block'}}>{c.evidence} · {c.method} · {c.confidence} confidence · {c.verification} · {c.sourceUrl}</Typography>{c.status!=null&&<Chip size="small" label={`HTTP ${c.status}`}/>}{c.evidenceSources?.length>1&&<Typography variant="caption" display="block">{c.evidenceSources.length} evidence sources</Typography>}</Box><Button size="small" variant="outlined" disabled={!!busy||!/^https?:/.test(c.url)||!(['GET','unknown'].includes(c.method))} onClick={()=>loadCandidate(c.url)}>Load GET</Button></Stack></Paper>)}</Stack></Box>
     </Stack>}
   </Stack></GlassCard>;

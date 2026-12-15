@@ -56,3 +56,27 @@ export function jsonReferences(data,base,sourceUrl=base){const out=[];const stac
 export function linkedScripts(source, base){const found=[];const add=raw=>{const url=safeReference(raw,base);if(url&&new URL(url).origin===new URL(base).origin&&!found.includes(url)&&found.length<20)found.push(url);};for(const m of String(source).matchAll(/(?:\b(?:import|export)\s+(?:[^;\n]{0,150}?\sfrom\s*)?|\bimport\s*\(\s*)['"]((?:\/|\.\.?\/)[^'"\s]{1,500}\.(?:m?js)(?:\?[^'"\s]*)?)['"]/g)){add(m[1]);if(found.length>=20)break;}for(const m of String(source).matchAll(/\bserviceWorker\.register\s*\(\s*['"]((?:\/|\.\.?\/)[^'"\s]{1,500}\.js(?:\?[^'"\s]*)?)['"]/g)){add(m[1]);if(found.length>=20)break;}return found;}
 export function sourceMapReference(code,base){const refs=[...String(code).matchAll(/(?:\/\/[@#]\s*sourceMappingURL\s*=\s*([^\s]+)|\/\*[@#]\s*sourceMappingURL\s*=\s*([^\s*]+)\s*\*\/)/g)];const raw=refs.at(-1)?.[1]||refs.at(-1)?.[2];if(!raw||! /^(?:https?:\/\/|\/|\.\.?\/|[\w.-]+\.map(?:\?|$))/i.test(raw))return null;const url=safeReference(raw,base);return url&&new URL(url).origin===new URL(base).origin?url:null;}
 export function sourceMapCandidates(data,base,sourceUrl){if(!data||data.version!==3||!Array.isArray(data.sourcesContent))return [];let total=0;const rows=[];for(const text of data.sourcesContent.slice(0,25)){if(typeof text!=='string')continue;const bounded=text.slice(0,Math.min(100_000,300_000-total));total+=bounded.length;rows.push(...deepReferences(bounded,base,sourceUrl).map(x=>({...x,evidence:'Public source map: '+x.evidence})));if(total>=300_000)break;}return mergeCandidates(rows);}
+
+// Only follow explicit, same-origin script and data assets, never guessed paths.
+export function pageAssetReferences(html, base){
+  const scripts=[], data=[], frames=[]; const origin=new URL(base).origin;
+  const add=(list,raw)=>{const u=safeReference(raw,base);if(u&&new URL(u).origin===origin&&!list.includes(u)&&list.length<150)list.push(u);};
+  for(const m of String(html).slice(0,1_000_000).matchAll(/<(script|link|iframe)\b([^>]{0,4000})>/gi)){
+    const attrs=Object.create(null); for(const a of m[2].matchAll(/([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g))attrs[a[1].toLowerCase()]=a[2]??a[3]??a[4];
+    const tag=m[1].toLowerCase(),rel=(attrs.rel||'').toLowerCase().split(/\s+/),type=attrs.type||'';
+    if(tag==='script'&&attrs.src){if(/json/i.test(type))add(data,attrs.src);else add(scripts,attrs.src);}
+    if(tag==='link'&&attrs.href){if(rel.includes('modulepreload')||rel.includes('preload')&&attrs.as==='script')add(scripts,attrs.href);else if(rel.includes('manifest')||rel.includes('alternate')&&/json/i.test(type)||rel.includes('preload')&&attrs.as==='fetch'&&/json/i.test(type))add(data,attrs.href);}
+    if(tag==='iframe'&&attrs.src)add(frames,attrs.src);
+  }
+  return {scripts,data,frames};
+}
+export function extraScriptReferences(code, base){
+  const out=linkedScripts(code,base), origin=new URL(base).origin;
+  const add=raw=>{if(!/^(?:https?:\/\/|\/|\.\.?\/|[\w.-]+\.m?js(?:\?|$))/i.test(raw))return;const u=safeReference(raw,base);if(u&&new URL(u).origin===origin&&!out.includes(u)&&out.length<100)out.push(u);};
+  for(const m of String(code).slice(0,1_000_000).matchAll(/['"]((?:https?:\/\/|\/|\.\.?\/|[\w.-]+\.m?js)[^'"\s<>]{0,500}\.m?js(?:\?[^'"\s<>]{0,200})?|[\w.-]+\.m?js(?:\?[^'"\s<>]{0,200})?)['"]/gi))add(m[1]);
+  return out;
+}
+export function markupCoverage(html){
+  const text=String(html).slice(0,1_000_000);
+  return {declarativeOpenShadowTemplates:[...text.matchAll(/<template\b[^>]*\bshadowrootmode\s*=\s*(?:"open"|'open'|open\b)/gi)].length,templates:[...text.matchAll(/<template\b/gi)].length,embeddedJsonBlocks:[...text.matchAll(/<script\b[^>]*\btype\s*=\s*["'][^"']*json[^"']*["']/gi)].length};
+}

@@ -25,8 +25,7 @@
     "eject": "react-scripts eject",
     "test:search": "node --test tests/search.test.mjs",
     "test:public-web": "node --test tests/public-web.test.mjs",
-    "test:server": "node --test tests/*.test.mjs",
-    "sniff:browser": "node scripts/browser-sniffer.mjs"
+    "test:server": "node --test tests/*.test.mjs"
   },
   "eslintConfig": {
     "extends": [
