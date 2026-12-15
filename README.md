@@ -226,3 +226,24 @@ Validation: `npm run test:server` (66 tests), including V8 route dispatch, large
 ### V8.1 — robots.txt retrieval hotfix
 
 The unified Proxy Inspector uses a text-oriented robots.txt request and supports narrowly scoped canonical www/apex and HTTP-to-HTTPS robots redirects. If the policy is fetched at the canonical origin, traversal starts at that origin. Missing robots.txt (404/410) permits traversal; denied, throttled, unreadable, or failed policies stop it. Reports include `coverage.robots`, `requestedSeed`, `effectiveSeed`, failed-request counts, and DNS/redirect/fetch failure stages. No credentials, access bypasses, or arbitrary cross-origin redirects were added. The full Cloudflare production build and live target behavior still require deployment verification.
+
+## V9 — Parameter-aware Proxy Inspector
+
+V9 retains the V8.1 unified crawl, robots diagnostics, request budgets and browser-local evidence tools. It adds request definitions to the existing discovery report and public GET workbench:
+
+- Published OpenAPI 3.x GET operations may have required scalar path and query parameters, optional defaults, descriptions and documented examples. Same-document reusable `components.parameters` and scalar `components.schemas` references are supported; external, recursive or unsupported references are skipped. The API's security declaration must permit anonymous access. Cross-origin servers in specifications are not followed automatically.
+- Simple explicit static GET call sites can supply inferred templates: direct template literals, simple string concatenation, `encodeURIComponent` on a variable, and a uniquely declared literal URL prefix in the same source. This is a bounded heuristic, not a complete JavaScript parser or runtime trace. Static definitions have unknown authentication and are not evidence of public access. Complex wrapper clients, arbitrary function bodies, dynamic hostnames, private/account identifiers and credential-like inputs are not reconstructed.
+- A definition has `urlTemplate`, `parameters` (name, location, required, type, optional default/example), `authentication`, and `requestComplete` fields. For dynamic path definitions, the internal `url` includes a non-sendable placeholder. The request endpoint rejects these placeholders. Concrete URL generation requires user-supplied public identifier values; documented examples are shown, not guessed or automatically tried. No endpoint probing is triggered by discovery.
+- **Configure GET** opens the parameter form; after completing it, **Use generated URL** loads the existing public GET builder. Sending a request remains a separate action. Only concrete responses that return valid anonymous data JSON are shown as tested responses. A successful response does not establish unrestricted permission to use an API.
+- Definitions are ranked ahead of weaker literal references so low-confidence references cannot crowd out documented definitions at the 300-candidate ceiling.
+
+Example illustrative client source (not a verified third-party endpoint):
+
+```js
+const BASE = 'https://public.example.com/v1/items';
+fetch(BASE + '/' + encodeURIComponent(identifier) + '?size=' + size);
+```
+
+The generated form asks for `identifier` (path) and `size` (query). The source's actual runtime inputs and anonymous availability remain unknown. Supply values from public documentation or public item pages you are permitted to inspect.
+
+Validation: `npm run test:server` (81 tests), including 10 new template and builder tests; JSX syntax checked using TypeScript transpilation. The full CRA production build and live Cloudflare deployment were not run in the editing environment. No new dependencies.

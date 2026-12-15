@@ -1,18 +1,43 @@
 import {safeReference} from './deepDiscovery.js';
+import {parameterNameAllowed,templateRow} from './requestTemplates.js';
 
 // Public API documentation is evidence of intended access, unlike a script reference.
-// Only concrete GET operations with explicitly anonymous security and no required
-// inputs are surfaced. No guessed routes, credentials or API execution here.
+// Concrete and parameterized GET operations with anonymous security are surfaced.
+// No guessed routes, credentials or API execution here.
+function localComponent(spec,value,section){
+  if(!value||typeof value!=='object')return null;
+  if(!value.$ref)return value;
+  const prefix='#/components/'+section+'/';
+  if(typeof value.$ref!=='string'||!value.$ref.startsWith(prefix))return null;
+  const name=value.$ref.slice(prefix.length);
+  if(!/^[\w.-]{1,100}$/.test(name)||!Object.prototype.hasOwnProperty.call(spec.components?.[section]||{},name))return null;
+  const resolved=spec.components[section][name];
+  return resolved&&typeof resolved==='object'&&!resolved.$ref?resolved:null;
+}
 export function documentedGets(spec, sourceUrl) {
   if (!spec || typeof spec !== 'object' || typeof spec.openapi !== 'string' || !spec.openapi.startsWith('3.') || !spec.paths || typeof spec.paths !== 'object') return [];
   const rows=[];
   for (const [path,item] of Object.entries(spec.paths).slice(0,300)) {
     const op=item?.get;
-    if (!op || typeof op !== 'object' || item.$ref || op.$ref || op.deprecated || !/^\/(?!\/)/.test(path) || /[{}?#]/.test(path)) continue;
+    if (!op || typeof op !== 'object' || item.$ref || op.$ref || op.deprecated || !/^\/(?!\/)/.test(path) || /[?#]/.test(path)) continue;
     const security=op.security??spec.security;
     if (security!==undefined && (!Array.isArray(security) || (security.length && !security.some(s=>s && typeof s==='object' && !Array.isArray(s) && Object.keys(s).length===0)))) continue;
-    const parameters=[...(Array.isArray(item.parameters)?item.parameters:[]),...(Array.isArray(op.parameters)?op.parameters:[])];
-    if (parameters.some(p=>!p || p.$ref || p.required || p.in==='header' || p.in==='cookie') || op.requestBody) continue;
+    const rawParameters=[...(Array.isArray(item.parameters)?item.parameters:[]),...(Array.isArray(op.parameters)?op.parameters:[])].map(p=>localComponent(spec,p,'parameters'));
+    if (rawParameters.some(p=>!p || p.$ref || !['path','query'].includes(p.in) || !parameterNameAllowed(p.name)) || op.requestBody) continue;
+    const parameters=[];let unsupported=false;
+    for(const p of new Map(rawParameters.map(p=>[p.in+':'+p.name,p])).values()){
+      const schema=localComponent(spec,p.schema,'schemas');
+      const type=schema?.type;
+      if(!['string','integer','number','boolean'].includes(type)||p.content||p.allowReserved||p.style&&p.style!==(p.in==='path'?'simple':'form')){unsupported=true;break;}
+      if(p.in==='path'&&(!p.required||!path.includes('{'+p.name+'}'))){unsupported=true;break;}
+      if(parameters.some(x=>x.name===p.name)){unsupported=true;break;}
+      const parameter={name:p.name,location:p.in,required:p.in==='path'||p.required===true,type};
+      if(p.description)parameter.description=String(p.description).slice(0,240);
+      const example=p.example??schema.example;if(['string','number','boolean'].includes(typeof example)&&String(example).length<=160)parameter.example=example;
+      const d=schema.default;if(['string','number','boolean'].includes(typeof d)&&String(d).length<=160)parameter.default=d;
+      parameters.push(parameter);
+    }
+    if(unsupported||[...path.matchAll(/\{([\w-]+)\}/g)].some(m=>!parameters.some(p=>p.location==='path'&&p.name===m[1])))continue;
     const servers=op.servers??item.servers??spec.servers??[{url:'/'}];
     if (!Array.isArray(servers)) continue;
     for (const server of servers.slice(0,3)) {
@@ -20,7 +45,14 @@ export function documentedGets(spec, sourceUrl) {
       try {
         const root=new URL(server.url,sourceUrl);
         if (root.origin!==new URL(sourceUrl).origin) continue;
-        const url=safeReference(root.href.replace(/\/$/,'')+path,sourceUrl);
+        const full=root.href.replace(/\/$/,'')+path;
+        if(parameters.length||/[{}]/.test(path)){
+          const row=templateRow(full,sourceUrl,sourceUrl,parameters,safeReference,{evidence:'Published OpenAPI: anonymous GET',confidence:'high',documentedPublic:true,authentication:'documented-anonymous'});
+          if(row)rows.push(row);
+          if(rows.length>=100)return rows;
+          continue;
+        }
+        const url=safeReference(full,sourceUrl);
         if (!url || !/^https?:/.test(url)) continue;
         rows.push({url,sourceUrl,method:'GET',evidence:'Published OpenAPI: anonymous GET',confidence:'high',verification:'unverified',documentedPublic:true});
       } catch { /* ignore invalid documentation */ }

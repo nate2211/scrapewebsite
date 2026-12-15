@@ -49,7 +49,7 @@ export async function input(context) {
   return data;
 }
 export function publicUrl(raw, env = {}, ownHost = '') {
-  if (typeof raw !== 'string' || raw.length > 4096) throw new WebError('Invalid or oversized URL.');
+  if (typeof raw !== 'string' || raw.length > 4096 || /__sw_param_|[{}]/.test(raw)) throw new WebError('Invalid or oversized URL.');
   const url = validatePublicUrl(raw);
   const host = url.hostname.toLowerCase().replace(/\.$/,'');
   url.hostname = host; url.hash = '';
@@ -249,10 +249,10 @@ export async function handle(context, action) {
     const isCrawl=action==='crawl'||(action==='inspect'&&body.action==='crawl');
     const isInspect=action==='inspect'||body.action==='discover';
     client=createClient({env,ownHost,limits:isCrawl||isInspect?body:{}});
-    if(isCrawl)return reply({ok:true,version:'8.1.0',transport:'cloudflare-server-proxy',...await crawlSite(client,url.href,inspectPage,body)});
-    if(isInspect)return reply({ok:true,version:'8.1.0',transport:'cloudflare-server-proxy',...await inspectPage(client,url.href,body.scanScripts===true,body.deepScan===true,body)});
+    if(isCrawl)return reply({ok:true,version:'9.0.0',transport:'cloudflare-server-proxy',...await crawlSite(client,url.href,inspectPage,body)});
+    if(isInspect)return reply({ok:true,version:'9.0.0',transport:'cloudflare-server-proxy',...await inspectPage(client,url.href,body.scanScripts===true,body.deepScan===true,body)});
     const page=await client.get(url.href,'json'); let computation=null, computationError=null;
     if(body.operation){try {if(!page.jsonValid)throw new WebError('A complete valid JSON response is needed for calculations.');computation=compute(page.jsonData,body.operation,body.path??'');}catch(e){computationError=e.message;}}
-    return reply({ok:true,version:'8.1.0',transport:'cloudflare-server-proxy',page,anonymousResponse:classifyAnonymousResponse(page),computation,computationError});
+    return reply({ok:true,version:'9.0.0',transport:'cloudflare-server-proxy',page,anonymousResponse:classifyAnonymousResponse(page),computation,computationError});
   } catch(e){return reply({ok:false,error:e.message||'Request failed.'},e.status||400);} finally {client?.close();}
 }
