@@ -24,6 +24,7 @@ export function mergeCandidates(...groups){
     if(!old){if(map.size>=300)continue;map.set(key,{...row,sourceUrl,url:u,method:normalized,verification:row.verification||'unverified',evidenceSources:[evidence]});continue;}
     if(old.evidenceSources.length<8&&!old.evidenceSources.some(x=>x.sourceUrl===evidence.sourceUrl&&x.evidence===evidence.evidence))old.evidenceSources.push(evidence);
     if((ranks[row.confidence]??0)>(ranks[old.confidence]??0)){old.confidence=row.confidence;old.evidence=row.evidence;old.sourceUrl=sourceUrl;}
+    if(row.documentedPublic)old.documentedPublic=true;
     if(row.verification==='observed'){old.verification='observed';for(const field of ['status','contentType','resourceType','disposition','durationMs'])if(row[field]!=null)old[field]=row[field];}else if(row.verification==='attempted'&&old.verification!=='observed')old.verification='attempted';
   }
   // Merge unknown references into a single known method when unambiguous.
@@ -65,7 +66,7 @@ export function pageAssetReferences(html, base){
     const attrs=Object.create(null); for(const a of m[2].matchAll(/([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g))attrs[a[1].toLowerCase()]=a[2]??a[3]??a[4];
     const tag=m[1].toLowerCase(),rel=(attrs.rel||'').toLowerCase().split(/\s+/),type=attrs.type||'';
     if(tag==='script'&&attrs.src){if(/json/i.test(type))add(data,attrs.src);else add(scripts,attrs.src);}
-    if(tag==='link'&&attrs.href){if(rel.includes('modulepreload')||rel.includes('preload')&&attrs.as==='script')add(scripts,attrs.href);else if(rel.includes('manifest')||rel.includes('alternate')&&/json/i.test(type)||rel.includes('preload')&&attrs.as==='fetch'&&/json/i.test(type))add(data,attrs.href);}
+    if(tag==='link'&&attrs.href){if(rel.includes('modulepreload')||rel.includes('preload')&&attrs.as==='script')add(scripts,attrs.href);else if(rel.includes('service-desc')&&/json/i.test(type)){add(data,attrs.href);const u=safeReference(attrs.href,base);const i=data.indexOf(u);if(i>0)data.unshift(...data.splice(i,1));}else if(rel.includes('manifest')||rel.includes('alternate')&&/json/i.test(type)||rel.includes('preload')&&attrs.as==='fetch'&&/json/i.test(type))add(data,attrs.href);}
     if(tag==='iframe'&&attrs.src)add(frames,attrs.src);
   }
   return {scripts,data,frames};

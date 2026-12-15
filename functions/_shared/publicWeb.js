@@ -1,3 +1,4 @@
+import {documentedGets,referenceCategory,classifyAnonymousResponse,publicDataLinks} from './publicApiDiscovery.js';
 import {deepReferences, jsonReferences, linkedScripts, mergeCandidates, sourceMapReference, sourceMapCandidates, pageAssetReferences, extraScriptReferences, markupCoverage} from './deepDiscovery.js';
 import { validatePublicUrl, extractPageData, stripTags } from './scrapeSecurity.js';
 
@@ -178,7 +179,7 @@ export async function inspectPage(client, url, scanScripts=false, deepScan=false
       add(doc?.apiLinks||[]);add(discoverLiterals(html,base,source));
       for(const u of doc?.scripts||[])if(!scriptBases.has(u))scriptBases.set(u,base);
       enqueue(queue,doc?.scripts||[]);
-      if(deepScan){add(deepReferences(html,base,source,'html'));for(const item of doc?.structured||[])add(jsonReferences(item,base,source));const assets=pageAssetReferences(html,base);const scripts=[...assets.scripts,...extraScriptReferences(html,base)];for(const u of scripts)if(!scriptBases.has(u))scriptBases.set(u,base);enqueue(queue,scripts);enqueue(dataQueue,assets.data);enqueue(frameQueue,assets.frames);}
+      if(deepScan){add(publicDataLinks(html,base,source));add(deepReferences(html,base,source,'html'));for(const item of doc?.structured||[])add(jsonReferences(item,base,source));const assets=pageAssetReferences(html,base);const scripts=[...assets.scripts,...extraScriptReferences(html,base)];for(const u of scripts)if(!scriptBases.has(u))scriptBases.set(u,base);enqueue(queue,scripts);enqueue(dataQueue,assets.data);enqueue(frameQueue,assets.frames);}
     }
     collect(page.text,document.base,page.finalUrl,document);
     // Explicitly embedded public frames only; no recursive navigation or script execution.
@@ -195,10 +196,16 @@ export async function inspectPage(client, url, scanScripts=false, deepScan=false
       }catch(e){warnings.push(`Script not analyzed: ${e.message}`);if(/budget|timed out/i.test(e.message))break;}
     }
     if(deepScan&&scanScripts&&!rateLimited)for(const [map,ownerBase] of [...mapQueue].slice(0,3)){try{const asset=await client.get(map,'script');let payload;try{payload=JSON.parse(asset.text);}catch{}if(asset.upstreamOk&&!asset.truncated&&payload)add(sourceMapCandidates(payload,ownerBase,asset.finalUrl));scannedScripts.push({url:map,status:asset.status,truncated:asset.truncated,kind:'source-map'});if(asset.status===429){rateLimited=true;break;}}catch(e){warnings.push(`Source map not analyzed: ${e.message}`);break;}}
-    if(deepScan&&options.inspectData!==false&&!rateLimited)for(const u of dataQueue.slice(0,4)){try{const asset=await client.get(u,'asset');scannedData.push({url:u,status:asset.status,truncated:asset.truncated});if(asset.status===429)break;if(asset.upstreamOk&&asset.jsonValid)add(jsonReferences(asset.jsonData,asset.finalUrl,asset.finalUrl));}catch(e){warnings.push(`Data asset not analyzed: ${e.message}`);break;}}
+    if(deepScan&&options.inspectData!==false&&!rateLimited)for(const u of dataQueue.slice(0,4)){try{const asset=await client.get(u,'asset');scannedData.push({url:u,status:asset.status,truncated:asset.truncated});if(asset.status===429)break;if(asset.upstreamOk&&asset.jsonValid){add(documentedGets(asset.jsonData,asset.finalUrl));add(jsonReferences(asset.jsonData,asset.finalUrl,asset.finalUrl));}}catch(e){warnings.push(`Data asset not analyzed: ${e.message}`);break;}}
     if(scanScripts&&queue.some(u=>!visited.has(u)))warnings.push('Script discovery reached its bounded scan budget; some scripts were not fetched.');
     coverage={...coverage,scriptsQueued:visited.size+queue.filter(u=>!visited.has(u)).length,scriptLimit:max,sourceMapsLinked:mapQueue.size,dataAssetsLinked:dataQueue.length,framesLinked:frameQueue.length};
-  }else if(deepScan&&page.jsonValid)add(jsonReferences(page.jsonData,page.finalUrl));
+  }else if(deepScan&&page.jsonValid){add(documentedGets(page.jsonData,page.finalUrl));add(jsonReferences(page.jsonData,page.finalUrl));}
+  const nonReadUrls=new Set(candidates.filter(row=>['POST','PUT','PATCH','DELETE','WS'].includes(row.method)).map(row=>row.url));
+  candidates=candidates.map(row=>({...row,category:row.method==='GET'&&nonReadUrls.has(row.url)&&!row.documentedPublic?'ambiguous-method':referenceCategory(row)}));
+  const rank={'documented-get':0,'get-reference':1,'unknown':2,'metadata':3,'non-get':4,other:5};
+  candidates.sort((a,b)=>(rank[a.category]??5)-(rank[b.category]??5));
+  if(page.truncated)warnings.push('Initial document was truncated at the response size limit; later script tags may be missing.');
+  if(document&&scanScripts){const skipped=document.scripts.filter(u=>new URL(u).origin!==new URL(page.finalUrl).origin).length;if(skipped)warnings.push(`${skipped} cross-origin script references were not fetched.`);if(!scannedScripts.length)warnings.push('No same-origin scripts were scanned. Inspect the scripts and coverage tabs for details.');}
   return {page,document,candidates,scannedScripts,scannedData,scannedFrames,warnings,discoveryMode:deepScan?'deep-static':'literal',coverage:{...coverage,scriptsScanned:scannedScripts.filter(x=>x.kind==='script').length,mapsScanned:scannedScripts.filter(x=>x.kind==='source-map').length,dataScanned:scannedData.length,framesScanned:scannedFrames.length,browserEvents:false}};
 }
 const OPERATIONS=new Set(['select','count','sum','average','min','max']);
@@ -226,9 +233,9 @@ export async function handle(context, action) {
     let url=publicUrl(body.url,env,ownHost);
     if(body.params!==undefined){if(!body.params||typeof body.params!=='object'||Array.isArray(body.params)||Object.keys(body.params).length>30)throw new WebError('Query parameters must be a small JSON object.');for(const [key,val] of Object.entries(body.params)){if(SECRET_KEY.test(key)||!['string','number','boolean'].includes(typeof val))throw new WebError('Invalid or credential-like query parameter.');url.searchParams.set(key,String(val));}url=publicUrl(url.href,env,ownHost);}
     client=createClient({env,ownHost});
-    if(action==='inspect'||body.action==='discover')return reply({ok:true,version:'5.0.0',transport:'cloudflare-server-proxy',...await inspectPage(client,url.href,body.scanScripts===true,body.deepScan===true,{scriptLimit:body.scriptLimit,inspectFrames:body.inspectFrames,inspectData:body.inspectData})});
+    if(action==='inspect'||body.action==='discover')return reply({ok:true,version:'6.0.0',transport:'cloudflare-server-proxy',...await inspectPage(client,url.href,body.scanScripts===true,body.deepScan===true,{scriptLimit:body.scriptLimit,inspectFrames:body.inspectFrames,inspectData:body.inspectData})});
     const page=await client.get(url.href,'json'); let computation=null, computationError=null;
     if(body.operation){try {if(!page.jsonValid)throw new WebError('A complete valid JSON response is needed for calculations.');computation=compute(page.jsonData,body.operation,body.path??'');}catch(e){computationError=e.message;}}
-    return reply({ok:true,version:'5.0.0',transport:'cloudflare-server-proxy',page,computation,computationError});
+    return reply({ok:true,version:'6.0.0',transport:'cloudflare-server-proxy',page,anonymousResponse:classifyAnonymousResponse(page),computation,computationError});
   } catch(e){return reply({ok:false,error:e.message||'Request failed.'},e.status||400);} finally {client?.close();}
 }

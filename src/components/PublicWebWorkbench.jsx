@@ -32,6 +32,8 @@ export default function PublicWebWorkbench({seedUrl=''}) {
   const [error,setError]=useState('');
   const [tab,setTab]=useState('summary');
   const [filter,setFilter]=useState('');
+  const [candidateView,setCandidateView]=useState('get');
+  const [checked,setChecked]=useState({});
   const controller=useRef(null);
   useEffect(()=>()=>controller.current?.abort(),[]);
   async function run(type, override) {
@@ -40,9 +42,9 @@ export default function PublicWebWorkbench({seedUrl=''}) {
     const target=(override || (type==='api'?apiUrl:pageUrl)).trim();
     if(!target){setError('Enter a complete HTTP or HTTPS URL.');return;}
     let body={url:target};
-    if(type==='inspect'){body.scanScripts=scanScripts;body.deepScan=deepScan;body.scriptLimit=scriptLimit;body.inspectFrames=inspectFrames;body.inspectData=inspectData;setInspection(null);setTab('summary');}
+    if(type==='inspect'){body.scanScripts=scanScripts;body.deepScan=deepScan;body.scriptLimit=scriptLimit;body.inspectFrames=inspectFrames;body.inspectData=inspectData;setInspection(null);setChecked({});setTab('summary');}
     else {
-      try {const parsed=JSON.parse(params);if(!parsed||typeof parsed!=='object'||Array.isArray(parsed))throw new Error('Expected an object.');body={...body,method:'GET',params:parsed,operation,path};} catch(e){setError(`Invalid query parameters: ${e.message}`);return;}
+      try {const parsed=type==='verify'?{}:JSON.parse(params);if(!parsed||typeof parsed!=='object'||Array.isArray(parsed))throw new Error('Expected an object.');body={...body,method:'GET',params:parsed,operation,path};} catch(e){setError(`Invalid query parameters: ${e.message}`);return;}
       setResult(null);
     }
     const current=new AbortController();controller.current=current;setBusy(type);
@@ -50,20 +52,22 @@ export default function PublicWebWorkbench({seedUrl=''}) {
       const response=await fetch(type==='inspect'?'/api/web-proxy':'/api/public-api',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:current.signal});
       const data=await response.json().catch(()=>{throw new Error(`Unexpected server response (HTTP ${response.status}). Check that Pages Functions are deployed.`);});
       if(!response.ok||!data.ok)throw new Error(data.error||`HTTP ${response.status}`);
-      if(type==='inspect')setInspection(data);else setResult(data);
+      if(type==='inspect')setInspection(data);else {setResult(data);if(type==='verify'){setChecked(previous=>({...previous,[target]:{classification:data.anonymousResponse,status:data.page?.status}}));setApiUrl(target);setParams('{}');}}
     } catch(e){setError(e.name==='AbortError'?'Request cancelled.':e.message);} finally {if(controller.current===current){controller.current=null;setBusy('');}}
   }
   async function importCapture(file){if(!file)return;try{if(file.size>10_000_000)throw new Error('Capture exceeds 10 MB.');setCapture(normalizeCapture(JSON.parse(await file.text())));setError('');}catch(e){setError(e.message);}}
   function observeCurrentTab(){try{setCapture(normalizeCapture(collectRenderedReferences()));setError('');}catch(e){setError(e.message);}}
   function loadCandidate(url){setApiUrl(url);setParams('{}');setResult(null);}
-  const allCandidates=Array.from(new Map([...(inspection?.candidates||[]),...(capture?.candidates||[])].map(c=>[`${c.method} ${c.url}`,c])).values());
-  const candidates=allCandidates.filter(c=>`${c.url} ${c.evidence} ${c.confidence} ${c.method} ${c.verification}`.toLowerCase().includes(filter.toLowerCase()));
+  const allCandidates=Array.from(new Map([...(capture?.candidates||[]),...(inspection?.candidates||[])].map(c=>[`${c.method} ${c.url}`,c])).values());
+  const category=c=>c.category|| (c.method==='GET'?'get-reference':c.method==='unknown'?'unknown':'non-get');
+  const getCandidate=c=>['documented-get','get-reference'].includes(category(c));
+  const candidates=allCandidates.filter(c=>(candidateView==='all'||(candidateView==='get'&&getCandidate(c))||(candidateView==='verified'&&checked[c.url]?.classification==='anonymous-json'&&getCandidate(c)))&&`${c.url} ${c.evidence} ${c.confidence} ${c.method} ${c.verification}`.toLowerCase().includes(filter.toLowerCase()));
   const page=inspection?.page;
   const output=result?.page;
   const status=(p)=>p&&<Stack direction="row" flexWrap="wrap" gap={0.75} alignItems="center"><Chip size="small" label={`HTTP ${p.status}`} color={p.upstreamOk?'success':'warning'}/><Chip size="small" label={p.kind}/><Chip size="small" label={`${p.bytes.toLocaleString()} bytes`}/><Chip size="small" label={`${p.elapsedMs} ms`}/>{p.truncated&&<Chip size="small" color="warning" label="Truncated"/>}{p.reason&&<Chip size="small" color="warning" label={p.reason.replaceAll('_',' ')}/>}</Stack>;
   return <GlassCard><Stack spacing={2.2}>
     <Stack direction="row" justifyContent="space-between" alignItems="center" flexWrap="wrap" gap={1}>
-      <Box><Typography variant="overline" color="primary">Advanced scrape tools · V5</Typography><Typography variant="h5" fontWeight={900}>Public web proxy & API workbench</Typography><Typography color="text.secondary">Fetch source HTML from the server, discover public endpoint references in scripts, embedded data and browser-local observations, and inspect anonymous GET responses without browser CORS restrictions.</Typography></Box>
+      <Box><Typography variant="overline" color="primary">Advanced scrape tools · V6</Typography><Typography variant="h5" fontWeight={900}>Public web proxy & API workbench</Typography><Typography color="text.secondary">Fetch source HTML from the server, discover public endpoint references in scripts, embedded data and browser-local observations, and inspect anonymous GET responses without browser CORS restrictions.</Typography></Box>
       {busy&&<Button color="warning" variant="outlined" onClick={()=>controller.current?.abort()}>Cancel</Button>}
     </Stack>
     {error&&<Alert severity="error">{error}</Alert>}
@@ -75,7 +79,7 @@ export default function PublicWebWorkbench({seedUrl=''}) {
         <FormControlLabel control={<Switch checked={scanScripts} onChange={e=>setScanScripts(e.target.checked)}/>} label="Inspect same-origin JavaScript files"/>
         <FormControlLabel control={<Switch checked={deepScan} onChange={e=>setDeepScan(e.target.checked)}/>} label="Deep static discovery"/>
         {deepScan&&<><TextField size="small" select label="Same-origin script budget" value={scriptLimit} onChange={e=>setScriptLimit(Number(e.target.value))}>{[3,7,12,18].map(n=><MenuItem key={n} value={n}>{n} scripts</MenuItem>)}</TextField><FormControlLabel control={<Switch checked={inspectFrames} onChange={e=>setInspectFrames(e.target.checked)}/>} label="Inspect up to 3 explicitly embedded same-origin frames"/><FormControlLabel control={<Switch checked={inspectData} onChange={e=>setInspectData(e.target.checked)}/>} label="Inspect up to 4 explicitly linked JSON assets"/><Typography variant="caption" color="text.secondary">Follows module preloads, linked scripts, imports and up to 3 linked source maps. No Browser Run or operator host setting needed.</Typography></>}
-        <Button variant="contained" startIcon={<SearchRounded/>} disabled={!!busy} onClick={()=>run('inspect')}>{busy==='inspect'?'Fetching…':'Fetch & discover'}</Button>
+        <Button variant="contained" startIcon={<SearchRounded/>} disabled={!!busy} onClick={()=>run('inspect')}>{busy==='inspect'?'Fetching…':'Find public API references'}</Button>
         {page&&<><Divider/>{status(page)}<Typography variant="caption" sx={{overflowWrap:'anywhere'}}>Final URL: {page.finalUrl}</Typography>
           <Typography variant="caption">Scripts {inspection.coverage?.scriptsScanned||0} · maps {inspection.coverage?.mapsScanned||0} · data assets {inspection.coverage?.dataScanned||0} · frames {inspection.coverage?.framesScanned||0} · declarative shadow templates {inspection.coverage?.declarativeOpenShadowTemplates||0}</Typography>
           {inspection.warnings?.map((w,i)=><Alert key={i} severity="warning">{w}</Alert>)}
@@ -96,7 +100,7 @@ export default function PublicWebWorkbench({seedUrl=''}) {
         </Stack>
         <Typography variant="caption" color="text.secondary">GET-only. Select fields, count records, sum, average, min or max numeric values. No downloaded code is executed.</Typography>
         <Button variant="contained" startIcon={<DataObjectRounded/>} disabled={!!busy} onClick={()=>run('api')}>{busy==='api'?'Requesting…':'Send public GET request'}</Button>
-        {output&&<><Divider/>{status(output)}<Typography variant="caption" sx={{overflowWrap:'anywhere'}}>{output.finalUrl}</Typography>
+        {output&&<><Divider/>{status(output)}{result.anonymousResponse&&<Alert severity={result.anonymousResponse==='anonymous-json'?'success':'info'}>{result.anonymousResponse==='anonymous-json'?'Valid JSON returned without credentials. Check the provider’s permitted usage.':`Response classification: ${result.anonymousResponse}`}</Alert>}<Typography variant="caption" sx={{overflowWrap:'anywhere'}}>{output.finalUrl}</Typography>
           {output.kind==='html'&&<Alert severity="warning">HTML returned instead of JSON. It may be a normal web page or access challenge.</Alert>}
           {output.kind==='json'&&!output.jsonValid&&<Alert severity="warning">Response JSON is incomplete or invalid.</Alert>}
           {result.computationError&&<Alert severity="warning">{result.computationError}</Alert>}
@@ -109,10 +113,12 @@ export default function PublicWebWorkbench({seedUrl=''}) {
     </Grid>
     <Paper variant="outlined" sx={{p:2}}><Stack spacing={1.3}><Typography variant="h6" fontWeight={800}>Browser-local network & DOM evidence</Typography><Typography variant="body2" color="text.secondary">Inspect this tab's open shadow roots, accessible same-origin frames and Resource Timing, or import an anonymous target tab's DevTools HAR. Cross-origin target documents cannot be inspected directly from ScrapeWebsite; no remote browser service is used.</Typography><Stack direction={{xs:'column',sm:'row'}} gap={1}><Button variant="outlined" disabled={!!busy} onClick={observeCurrentTab}>Inspect current tab</Button><Button variant="outlined" component="label" disabled={!!busy}>Import HAR / observation JSON<input hidden type="file" accept=".har,.json,application/json" onChange={e=>{importCapture(e.target.files?.[0]);e.target.value='';}}/></Button><Button size="small" component="a" href="/scrapewebsite-local-observer.js" download>Download local DOM observer</Button></Stack><Typography variant="caption" color="text.secondary">Use an anonymous tab on a permitted site. The optional readable observer runs there only when you execute it, downloads metadata locally, and does not upload it. Import that JSON here. HAR import reads request metadata only; never uploads the file.</Typography>{capture&&<><Alert severity="info">{capture.candidates.length} references · {capture.coverage.source} · {capture.coverage.shadows} open shadow roots · {capture.coverage.frames} accessible frames</Alert><Stack direction="row" gap={1}><Button size="small" onClick={()=>saveJson(capture,'browser-evidence.json')}>Export sanitized evidence</Button><Button size="small" onClick={()=>setCapture(null)}>Clear evidence</Button></Stack></>}</Stack></Paper>
     {(inspection||capture)&&<Stack spacing={1}><Divider/><Typography variant="h6" fontWeight={800}>Discovered endpoint references ({allCandidates.length})</Typography>
-      <Typography variant="body2" color="text.secondary">Static candidates are unverified. Observed means the browser reported a resource, not that anonymous replay is permitted. Load one into the request builder and confirm it is intended for anonymous read-only access before sending a request.</Typography>
+      <Typography variant="body2" color="text.secondary">Only documented or explicit GET references are shown by default. References are not verified APIs. Test only endpoints intended for public read-only access. A successful JSON response does not grant permission for unrestricted use. No automatic endpoint probing.</Typography>
+      <Stack direction={{xs:'column',sm:'row'}} gap={1}><Chip label={`${allCandidates.filter(getCandidate).length} GET references`}/><Chip color="success" label={`${Object.values(checked).filter(x=>x.classification==='anonymous-json').length} anonymous JSON responses`}/></Stack>
+      <TextField size="small" select label="Show endpoints" value={candidateView} onChange={e=>setCandidateView(e.target.value)}><MenuItem value="get">GET references (exclude metadata)</MenuItem><MenuItem value="verified">Verified anonymous JSON responses</MenuItem><MenuItem value="all">All references and metadata</MenuItem></TextField>
       <TextField size="small" label="Filter candidates" value={filter} onChange={e=>setFilter(e.target.value)}/>
-      {candidates.length===0&&<Typography color="text.secondary">No matching API references. Try a larger static scan or import browser-local evidence.</Typography>}
-      <Box sx={{maxHeight:420,overflow:'auto'}}><Stack spacing={1}>{candidates.map(c=><Paper key={`${c.method} ${c.url}`} variant="outlined" sx={{p:1.2}}><Stack direction={{xs:'column',sm:'row'}} alignItems={{sm:'center'}} gap={1} justifyContent="space-between"><Box sx={{minWidth:0}}><Typography variant="body2" fontWeight={700} sx={{overflowWrap:'anywhere'}}>{c.url}</Typography><Typography variant="caption" color="text.secondary" sx={{overflowWrap:'anywhere',display:'block'}}>{c.evidence} · {c.method} · {c.confidence} confidence · {c.verification} · {c.sourceUrl}</Typography>{c.status!=null&&<Chip size="small" label={`HTTP ${c.status}`}/>}{c.evidenceSources?.length>1&&<Typography variant="caption" display="block">{c.evidenceSources.length} evidence sources</Typography>}</Box><Button size="small" variant="outlined" disabled={!!busy||!/^https?:/.test(c.url)||!(['GET','unknown'].includes(c.method))} onClick={()=>loadCandidate(c.url)}>Load GET</Button></Stack></Paper>)}</Stack></Box>
+      {candidates.length===0&&<Typography color="text.secondary">No matching endpoints. A page may not publish any anonymous data API. Inspect coverage or provide the URL of a published OpenAPI JSON document.</Typography>}
+      <Box sx={{maxHeight:420,overflow:'auto'}}><Stack spacing={1}>{candidates.map(c=><Paper key={`${c.method} ${c.url}`} variant="outlined" sx={{p:1.2}}><Stack direction={{xs:'column',sm:'row'}} alignItems={{sm:'center'}} gap={1} justifyContent="space-between"><Box sx={{minWidth:0}}><Typography variant="body2" fontWeight={700} sx={{overflowWrap:'anywhere'}}>{c.url}</Typography><Typography variant="caption" color="text.secondary" sx={{overflowWrap:'anywhere',display:'block'}}>{c.evidence} · {c.method} · {c.confidence} confidence · {c.verification} · {c.sourceUrl}</Typography><Chip size="small" label={category(c)}/>{checked[c.url]&&getCandidate(c)&&<Chip size="small" color={checked[c.url].classification==='anonymous-json'?'success':'default'} label={`${checked[c.url].classification} · HTTP ${checked[c.url].status}`}/>}{c.status!=null&&<Chip size="small" label={`HTTP ${c.status}`}/>}{c.evidenceSources?.length>1&&<Typography variant="caption" display="block">{c.evidenceSources.length} evidence sources</Typography>}</Box><Stack direction="row" gap={1}><Button size="small" variant="outlined" disabled={!!busy||!/^https?:/.test(c.url)||!getCandidate(c)} onClick={()=>loadCandidate(c.url)}>Load GET</Button><Button size="small" disabled={!!busy||!/^https?:/.test(c.url)||!getCandidate(c)} onClick={()=>{if(window.confirm("Confirm this endpoint is intended for anonymous public read-only access. Send one GET request without credentials?"))run('verify',c.url);}}>Test public GET</Button></Stack></Stack></Paper>)}</Stack></Box>
     </Stack>}
   </Stack></GlassCard>;
 }
