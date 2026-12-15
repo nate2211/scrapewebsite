@@ -1,3 +1,4 @@
+import {deepReferences, jsonReferences, linkedScripts, mergeCandidates, sourceMapReference, sourceMapCandidates} from './deepDiscovery.js';
 import { validatePublicUrl, extractPageData, stripTags } from './scrapeSecurity.js';
 
 const MAX_BYTES = 1_000_000;
@@ -165,18 +166,31 @@ export async function parseHtml(html, url) {
   for(const ref of imageRefs){const u=candidateUrl(ref.raw,base);if(u)images.push({src:u,alt:ref.alt});}
   return {title:title.trim(),description,base,links,images,textPreview:stripTags(html).slice(0,20000),scripts:[...new Set(scripts)],headings:headings.map(h=>({...h,text:h.text.trim()})),structured:structured.flatMap(s=>{try{return [JSON.parse(s)];}catch{return [];}}),apiLinks};
 }
-export async function inspectPage(client, url, scanScripts=false) {
-  const page=await client.get(url); const candidates=[],warnings=[],scannedScripts=[]; const seen=new Set();
-  const add=rows=>{for(const row of rows)if(!seen.has(row.url)&&candidates.length<100){seen.add(row.url);candidates.push(row);}};
+export async function inspectPage(client, url, scanScripts=false, deepScan=false) {
+  const page=await client.get(url); let candidates=[]; const warnings=[],scannedScripts=[];
+  const add=rows=>{candidates=deepScan?mergeCandidates(candidates,rows):[...new Map([...candidates,...rows].reverse().map(row=>[row.url,row])).values()].reverse().slice(0,100);};
   let document=null;
-  if(page.kind==='html') {
+  if(page.kind==='html' && page.upstreamOk) {
     document=await parseHtml(page.text,page.finalUrl);
     add(document.apiLinks); add(discoverLiterals(page.text,document.base,page.finalUrl));
-    if(scanScripts) for(const script of document.scripts.filter(s=>new URL(s).origin===new URL(page.finalUrl).origin).slice(0,3)) {
-      try {const asset=await client.get(script,'script');scannedScripts.push({url:script,status:asset.status,truncated:asset.truncated});if(asset.upstreamOk&&['script','text','json'].includes(asset.kind))add(discoverLiterals(asset.text,document.base,asset.finalUrl,true));else warnings.push(`Script not analyzed: ${asset.status} ${script}`);} catch(e){warnings.push(`Script not analyzed: ${e.message}`);}
+    if(deepScan){add(deepReferences(page.text,document.base,page.finalUrl,'html'));for(const item of document.structured||[])add(jsonReferences(item,document.base,page.finalUrl));}
+    const origin=new URL(page.finalUrl).origin;
+    const queue=[...new Set([...document.scripts,...(deepScan?linkedScripts(page.text,document.base):[])])].filter(s=>new URL(s).origin===origin);
+    const visited=new Set(), mapQueue=new Set(); const max=deepScan?7:3;
+    if(scanScripts) while(queue.length&&visited.size<max){
+      const script=queue.shift();if(visited.has(script))continue;visited.add(script);
+      try {const asset=await client.get(script,'script');scannedScripts.push({url:script,status:asset.status,truncated:asset.truncated});
+        if(asset.upstreamOk&&['script','text','json'].includes(asset.kind)){
+          add(discoverLiterals(asset.text,document.base,asset.finalUrl,true));
+          if(deepScan){add(deepReferences(asset.text,document.base,asset.finalUrl));const map=sourceMapReference(asset.text,asset.finalUrl);if(map)mapQueue.add(map);for(const linked of linkedScripts(asset.text,asset.finalUrl))if(!visited.has(linked)&&!queue.includes(linked)&&queue.length<100)queue.push(linked);}
+        }else warnings.push(`Script not analyzed: ${asset.status} ${script}`);
+        if(asset.status===429)break;
+      } catch(e){warnings.push(`Script not analyzed: ${e.message}`);if(/budget|timed out/i.test(e.message))break;}
     }
-  }
-  return {page,document,candidates,scannedScripts,warnings};
+    if(deepScan&&scanScripts)for(const map of [...mapQueue].slice(0,2)){try{const asset=await client.get(map,'script');let payload;try{payload=JSON.parse(asset.text);}catch{}if(asset.upstreamOk&&!asset.truncated&&payload)add(sourceMapCandidates(payload,document.base,asset.finalUrl));scannedScripts.push({url:map,status:asset.status,truncated:asset.truncated,kind:'source-map'});if(asset.status===429)break;}catch(e){warnings.push(`Source map not analyzed: ${e.message}`);break;}}
+    if(scanScripts&&queue.some(u=>!visited.has(u)))warnings.push('Script discovery reached its bounded scan budget; some scripts were not fetched.');
+  }else if(deepScan&&page.jsonValid)add(jsonReferences(page.jsonData,page.finalUrl));
+  return {page,document,candidates,scannedScripts,warnings,discoveryMode:deepScan?'deep-static':'literal',coverage:{scriptsScanned:scannedScripts.length,browserEvents:false}};
 }
 const OPERATIONS=new Set(['select','count','sum','average','min','max']);
 export function compute(data, operation='select', path='') {
@@ -203,9 +217,9 @@ export async function handle(context, action) {
     let url=publicUrl(body.url,env,ownHost);
     if(body.params!==undefined){if(!body.params||typeof body.params!=='object'||Array.isArray(body.params)||Object.keys(body.params).length>30)throw new WebError('Query parameters must be a small JSON object.');for(const [key,val] of Object.entries(body.params)){if(SECRET_KEY.test(key)||!['string','number','boolean'].includes(typeof val))throw new WebError('Invalid or credential-like query parameter.');url.searchParams.set(key,String(val));}url=publicUrl(url.href,env,ownHost);}
     client=createClient({env,ownHost});
-    if(action==='inspect'||body.action==='discover')return reply({ok:true,version:'3.0.0',transport:'cloudflare-server-proxy',...await inspectPage(client,url.href,body.scanScripts===true)});
+    if(action==='inspect'||body.action==='discover')return reply({ok:true,version:'4.0.0',transport:'cloudflare-server-proxy',...await inspectPage(client,url.href,body.scanScripts===true,body.deepScan===true)});
     const page=await client.get(url.href,'json'); let computation=null, computationError=null;
     if(body.operation){try {if(!page.jsonValid)throw new WebError('A complete valid JSON response is needed for calculations.');computation=compute(page.jsonData,body.operation,body.path??'');}catch(e){computationError=e.message;}}
-    return reply({ok:true,version:'3.0.0',transport:'cloudflare-server-proxy',page,computation,computationError});
+    return reply({ok:true,version:'4.0.0',transport:'cloudflare-server-proxy',page,computation,computationError});
   } catch(e){return reply({ok:false,error:e.message||'Request failed.'},e.status||400);} finally {client?.close();}
 }

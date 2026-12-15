@@ -1,3 +1,4 @@
+import {collectRenderedReferences} from '../_shared/renderedDiscovery.js';
 import {
     extractPageData,
     json,
@@ -460,7 +461,9 @@ const DEEP_DISCOVERY_SCRIPT = String.raw`
     /checking your browser|attention required/i,
   ].some((pattern) => pattern.test(html.slice(0, 500000)));
 
+  const advanced = (${collectRenderedReferences.toString()})();
   const payload = {
+    advanced,
     finalUrl: location.href,
     title: document.title,
     readyState: document.readyState,
@@ -795,6 +798,7 @@ export async function onRequestPost(context) {
                 shadowLinks: deep.shadowLinks || [],
                 reactLinks: deep.reactLinks || [],
                 apiUrls: deep.apiUrls || [],
+                advancedDiscovery: deep.advanced || null,
                 imageUrls: deep.imageUrls || [],
                 mediaUrls: deep.mediaUrls || [],
                 network:

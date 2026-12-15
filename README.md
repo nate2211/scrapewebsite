@@ -147,3 +147,35 @@ npx wrangler pages dev build
 ```
 
 `npm run test:public-web` runs the dedicated proxy/API tests. The tests use mocked upstream and DNS responses; production Cloudflare HTMLRewriter and live network behavior require deployment testing. The original `.env` and Git history are intentionally not included in the V3 distribution; use the existing environment configuration and Cloudflare secrets rather than committing credentials.
+
+## V4 — Deep API discovery and rendered sniffer
+
+The existing V3 proxy and anonymous GET/JSON computation engine are preserved. The Scrape page now includes a **Deep static discovery** switch and **Rendered API sniffer** button. No extra dependency is required for the Pages Functions or React workbench.
+
+### Deep static discovery
+
+`POST /api/web-proxy` with `{"url":"https://your-site.com/","scanScripts":true,"deepScan":true}` examines source HTML, data attributes, embedded JSON, API-like literals, simple constant concatenations/template strings, `new URL`, fetch/axios/XHR/WebSocket/EventSource references, same-origin module imports and explicitly linked service-worker scripts. It also examines embedded `sourcesContent` in up to two explicitly linked same-origin source maps. It does not execute downloaded code, guess source-map URLs, retrieve arbitrary original source files, or extract credentials. Static expressions are conservative heuristic matching, not a complete JavaScript AST interpreter. References are unverified and can include false positives. Only existing safe public GET request functionality is used for replay; other methods are displayed as evidence, not automatically executed.
+
+Deep scanning is bounded by seven scripts, two maps, 12 upstream HTTP requests including redirects, one MB per response and the existing 18-second timeout. Some pages will exceed those limits. Cross-origin script fetching is not enabled. Provenance and HTTP method are retained; query strings are not stripped during deduplication. Credential-like query URLs and obvious sensitive routes are excluded from the new discovery engine. The existing raw source inspector still displays upstream public HTML as received; handle exports responsibly.
+
+### Cloudflare rendered API sniffer
+
+Set `BROWSER_SNIFFER_HOSTS` as a comma-separated list of exact HTTPS hostnames you own or are authorized to test (no wildcards). It is disabled by default. Configure the existing `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_BROWSER_TOKEN` secrets; optionally configure `PUBLIC_SCRAPE_HOSTS` to restrict static requests and `PUBLIC_SCRAPE_RATE_LIMIT` if available. Protect the routes with Cloudflare Access and appropriate rate limiting before exposing the service. The existing Browser Run snapshot route is reused; its network environment is managed by Cloudflare, and the host allowlist checks the initial and reported final page URL, not every browser subresource or redirect. Do not use it for untrusted browser targets. One snapshot per invocation is requested, with the existing rate-limit retry behavior. Browser quotas apply.
+
+`POST /api/api-sniffer` with `{"url":"https://your-site.com/"}` returns endpoint candidates, coverage and warnings, not a screenshot. Rendered inspection traverses regular DOM, open shadow roots, accessible same-origin frames, data attributes, embedded JSON and text, and browser Resource Timing entries (fetch/XHR/beacon and API-looking resources). Resource Timing is not live interception: HTTP methods, POST bodies, WebSocket frames and all resource requests are not available via this path. The snapshot may omit late requests or fail to inject the script. Closed shadow roots and cross-origin frame contents are not accessed. No login or challenge bypass is attempted.
+
+### Optional local Playwright collector (Windows PowerShell)
+
+```powershell
+npm ci
+npm install --no-save --package-lock=false playwright
+npx playwright install chromium
+$env:SNIFFER_ALLOWED_ORIGINS = "https://your-site.com"
+npm run sniff:browser -- https://your-site.com/ capture.json
+```
+
+Add explicitly authorized HTTPS origins separated by commas when a site uses multiple API/static origins. The optional CLI attaches request/response listeners before navigation and records method, resource type, URL and available response status/content type, plus DOM and resource timing references. It uses a fresh anonymous context, blocks service workers, redirects, WebSocket connections and non-GET/HEAD requests; attempted calls are labeled separately. It does not collect cookies, auth headers, request/response bodies or socket messages. Do not run on sites you do not have permission to test; the origin allowlist is not a substitute for a network-level egress firewall. The local report can be imported into the Scrape page using **Import local Playwright capture**. The CLI is optional and is not deployed to Pages. It requires a recent Playwright release supporting `routeWebSocket`.
+
+### Verification
+
+`npm run test:server` covers original search and proxy functionality, deep discovery, bounded script/import/map traversal, sanitized references and mocked rendered endpoint integration. The browser snapshot test uses simulated Cloudflare output; actual Cloudflare rendering, Playwright execution and the full React build require installed dependencies and a configured environment. No live site was crawled during verification.
