@@ -2,7 +2,7 @@ import {staticGetTemplates} from './requestTemplates.js';
 // Bounded discovery of references exposed by public pages. No downloaded code is executed.
 const secret = /(?:^|[_-])(?:token|secret|password|passwd|credential|authorization|signature|session|api[_-]?key|jwt|csrf|nonce|sig|key)(?:$|[_-])/i;
 export function safeReference(value, base) {
-  if (typeof value !== 'string' || value.length > 2048 || /[{}<>\\\s]/.test(value) || /\$\{/.test(value)) return null;
+  if (typeof value !== 'string' || value.length > 4096 || /[{}<>\\\s]/.test(value) || /\$\{/.test(value)) return null;
   try {
     const u = new URL(value, base); const host=u.hostname.toLowerCase();
     if (!['https:','http:','wss:','ws:'].includes(u.protocol) || u.username || u.password || u.port || !host.includes('.') || /^(?:\d+\.){3}\d+$/.test(host) || /[:]|\.(?:internal|local|localhost|lan|home|test|invalid|onion|corp|intranet)$/.test(host)) return null;
@@ -24,7 +24,7 @@ export function mergeCandidates(...groups){
     if(!['unknown','GET','HEAD','POST','PUT','PATCH','DELETE','WS','OPTIONS'].includes(normalized))continue;
     const key=normalized+' '+(row.urlTemplate?'template '+row.urlTemplate+' '+JSON.stringify((row.parameters||[]).map(p=>[p.location,p.name])):u);let old=map.get(key);
     const sourceUrl=safeReference(row.sourceUrl,u)||new URL(u).origin;const evidence={sourceUrl,evidence:String(row.evidence||'Reference').slice(0,180)};
-    if(!old){if(map.size>=300)continue;map.set(key,{...row,sourceUrl,url:u,method:normalized,verification:row.verification||'unverified',evidenceSources:[evidence,...(row.evidenceSources||[]).filter(x=>x.sourceUrl!==evidence.sourceUrl||x.evidence!==evidence.evidence).slice(0,7)]});continue;}
+    if(!old){if(map.size>=2000)continue;map.set(key,{...row,sourceUrl,url:u,method:normalized,verification:row.verification||'unverified',evidenceSources:[evidence,...(row.evidenceSources||[]).filter(x=>x.sourceUrl!==evidence.sourceUrl||x.evidence!==evidence.evidence).slice(0,7)]});continue;}
     if(old.evidenceSources.length<8&&!old.evidenceSources.some(x=>x.sourceUrl===evidence.sourceUrl&&x.evidence===evidence.evidence))old.evidenceSources.push(evidence);
     for(const extra of row.evidenceSources||[])if(old.evidenceSources.length<8&&!old.evidenceSources.some(x=>x.sourceUrl===extra.sourceUrl&&x.evidence===extra.evidence))old.evidenceSources.push(extra);
     if((ranks[row.confidence]??0)>(ranks[old.confidence]??0)){old.confidence=row.confidence;old.evidence=row.evidence;old.sourceUrl=sourceUrl;}
@@ -33,12 +33,13 @@ export function mergeCandidates(...groups){
     if(row.verification==='observed'){old.verification='observed';for(const field of ['status','contentType','resourceType','disposition','durationMs','anonymousResponse','shape'])if(row[field]!=null)old[field]=row[field];}else if(row.verification==='attempted'&&old.verification!=='observed')old.verification='attempted';
   }
   // Merge unknown references into a single known method when unambiguous.
-  for(const [key,row] of map){if(row.method!=='unknown')continue;const matches=[...map.values()].filter(x=>x.url===row.url&&x.method!=='unknown'&&!x.urlTemplate);if(matches.length===1){matches[0].evidenceSources.push(...row.evidenceSources.slice(0,Math.max(0,8-matches[0].evidenceSources.length)));map.delete(key);}}
+  const known=new Map();for(const row of map.values())if(row.method!=='unknown'&&!row.urlTemplate){const bucket=known.get(row.url)||[];bucket.push(row);known.set(row.url,bucket);}
+  for(const [key,row] of map){if(row.method!=='unknown')continue;const matches=known.get(row.url)||[];if(matches.length===1){matches[0].evidenceSources.push(...row.evidenceSources.slice(0,Math.max(0,8-matches[0].evidenceSources.length)));map.delete(key);}}
   return [...map.values()];
 }
 export function deepReferences(source, base, sourceUrl=base, kind='script'){
   const out=[]; const seen=new Set(); const s=unescapeText(String(source).slice(0,2_000_000));
-  const add=(raw,evidence,method='unknown',confidence='medium',force=false)=>{const url=safeReference(raw,base);if(!url||(!force&&!looksApi(url))||out.length>=200)return;const key=method+' '+url+' '+evidence;if(seen.has(key))return;seen.add(key);out.push({url,sourceUrl,evidence,method,confidence,verification:'unverified'});};
+  const add=(raw,evidence,method='unknown',confidence='medium',force=false)=>{const url=safeReference(raw,base);if(!url||(!force&&!looksApi(url))||out.length>=600)return;const key=method+' '+url+' '+evidence;if(seen.has(key))return;seen.add(key);out.push({url,sourceUrl,evidence,method,confidence,verification:'unverified'});};
   // Constant-only expression evaluator: quoted strings, static templates, known simple constants, concatenation.
   // No eval, arbitrary property access, functions, or execution.
   const atom=String.raw`(?:"[^"\n\\]{0,1000}"|'[^'\n\\]{0,1000}'|\x60[^\x60\n\\]{0,1000}\x60|[A-Za-z_$][\w$]{0,60})`;
@@ -58,7 +59,7 @@ export function deepReferences(source, base, sourceUrl=base, kind='script'){
   }
   return mergeCandidates(staticGetTemplates(s,base,sourceUrl,safeReference),out);
 }
-export function jsonReferences(data,base,sourceUrl=base){const out=[];const stack=[{data,depth:0}];let count=0;while(stack.length&&count++<10000&&out.length<150){const {data:v,depth}=stack.pop();if(depth>12)continue;if(typeof v==='string'){const url=safeReference(v,base);if(url&&looksApi(url)&&/^(?:https?:\/\/|\/|\.\.?\/)/i.test(v))out.push({url,sourceUrl,evidence:'Public JSON reference',confidence:'medium',method:'unknown',verification:'unverified'});}else if(v&&typeof v==='object')for(const child of Object.values(v).slice(0,500))stack.push({data:child,depth:depth+1});}return mergeCandidates(out);}
+export function jsonReferences(data,base,sourceUrl=base){const out=[];const stack=[{data,depth:0}];let count=0;while(stack.length&&count++<15000&&out.length<600){const {data:v,depth}=stack.pop();if(depth>12)continue;if(typeof v==='string'){const url=safeReference(v,base);if(url&&looksApi(url)&&/^(?:https?:\/\/|\/|\.\.?\/)/i.test(v))out.push({url,sourceUrl,evidence:'Public JSON reference',confidence:'medium',method:'unknown',verification:'unverified'});}else if(v&&typeof v==='object')for(const child of Object.values(v).slice(0,500))stack.push({data:child,depth:depth+1});}return mergeCandidates(out);}
 export function linkedScripts(source, base){const found=[];const add=raw=>{const url=safeReference(raw,base);if(url&&new URL(url).origin===new URL(base).origin&&!found.includes(url)&&found.length<20)found.push(url);};for(const m of String(source).matchAll(/(?:\b(?:import|export)\s+(?:[^;\n]{0,150}?\sfrom\s*)?|\bimport\s*\(\s*)['"]((?:\/|\.\.?\/)[^'"\s]{1,500}\.(?:m?js)(?:\?[^'"\s]*)?)['"]/g)){add(m[1]);if(found.length>=20)break;}for(const m of String(source).matchAll(/\bserviceWorker\.register\s*\(\s*['"]((?:\/|\.\.?\/)[^'"\s]{1,500}\.js(?:\?[^'"\s]*)?)['"]/g)){add(m[1]);if(found.length>=20)break;}return found;}
 export function sourceMapReference(code,base){const refs=[...String(code).matchAll(/(?:\/\/[@#]\s*sourceMappingURL\s*=\s*([^\s]+)|\/\*[@#]\s*sourceMappingURL\s*=\s*([^\s*]+)\s*\*\/)/g)];const raw=refs.at(-1)?.[1]||refs.at(-1)?.[2];if(!raw||! /^(?:https?:\/\/|\/|\.\.?\/|[\w.-]+\.map(?:\?|$))/i.test(raw))return null;const url=safeReference(raw,base);return url&&new URL(url).origin===new URL(base).origin?url:null;}
 export function sourceMapCandidates(data,base,sourceUrl){if(!data||data.version!==3||!Array.isArray(data.sourcesContent))return [];let total=0;const rows=[];for(const text of data.sourcesContent.slice(0,25)){if(typeof text!=='string')continue;const bounded=text.slice(0,Math.min(100_000,300_000-total));total+=bounded.length;rows.push(...deepReferences(bounded,base,sourceUrl).map(x=>({...x,evidence:'Public source map: '+x.evidence})));if(total>=300_000)break;}return mergeCandidates(rows);}

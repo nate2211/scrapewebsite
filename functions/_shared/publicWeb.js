@@ -1,3 +1,4 @@
+import {resourceReferences} from './resourceDiscovery.js';
 import {inspectorLimits} from './inspectorLimits.js';
 import {crawlSite,canonicalRobotsAlias} from './siteCrawl.js';
 import {documentedGets,referenceCategory,classifyAnonymousResponse,publicDataLinks,publishedHeaderLinks,jsonShape} from './publicApiDiscovery.js';
@@ -106,7 +107,7 @@ export function createClient({env={},ownHost='',fetcher=globalThis.fetch,timeout
         stage='dns';
         await checkDns(u.hostname,boundedFetch,controller.signal,cache);
         stage='upstream-fetch';
-        const response=await boundedFetch(u.href,{method:'GET',redirect:'manual',signal:controller.signal,headers:{'User-Agent':'ScrapeWebsite-PublicResearch/5.0',Accept:accept==='robots'?'text/plain, */*;q=0.1':accept==='json'?'application/json, application/*+json;q=0.9, text/plain;q=0.5':accept==='script'?'application/javascript, text/javascript, text/plain':'text/html, application/xhtml+xml, application/json;q=0.9, text/plain;q=0.8, application/xml;q=0.7'}});
+        const response=await boundedFetch(u.href,{method:'GET',redirect:'manual',signal:controller.signal,headers:{'User-Agent':'ScrapeWebsite-PublicResearch/5.0',Accept:accept==='robots'?'text/plain, */*;q=0.1':accept==='json'?'application/json, application/*+json;q=0.9, text/plain;q=0.5':accept==='script'?'application/javascript, text/javascript, text/plain':accept==='style'?'text/css, text/plain':accept==='sitemap'?'application/xml, text/xml, text/plain':'text/html, application/xhtml+xml, application/json;q=0.9, text/plain;q=0.8, application/xml;q=0.7'}});
         if (REDIRECTS.has(response.status)) {
           const location=response.headers.get('location'); await response.body?.cancel();
           if (!location||i===3) throw new WebError('Redirect limit reached or missing destination.',502);
@@ -114,7 +115,7 @@ export function createClient({env={},ownHost='',fetcher=globalThis.fetch,timeout
           const next=publicUrl(new URL(location,u).href,env,ownHost);
           if (u.protocol==='https:'&&next.protocol!=='https:') throw new WebError('HTTPS downgrade blocked.',403);
           if (accept==='robots'&&!canonicalRobotsAlias(u.href,next.href)) throw new WebError('robots.txt redirect outside canonical scope or path.',403);
-          if (['script','asset','frame','crawl'].includes(accept)&&next.origin!==u.origin) throw new WebError('Cross-origin crawl or asset redirect blocked. Use the final canonical website URL.',403);
+          if (['script','asset','frame','crawl','style','sitemap'].includes(accept)&&next.origin!==u.origin) throw new WebError('Cross-origin crawl or asset redirect blocked. Use the final canonical website URL.',403);
           redirects.push({status:response.status,from:u.href,to:next.href}); u=next; continue;
         }
         const contentType=response.headers.get('content-type')||'';
@@ -142,7 +143,7 @@ function apiLike(raw) {return /(?:\/api(?:\/|\?|$)|\/v\d+(?:\/|\?|$)|\/graphql(?
 export function discoverLiterals(source, base, sourceUrl=base, script=false) {
   const out=[]; const seen=new Set(); const nonGet=new Set();
   function add(raw,evidence,confidence,method='unknown') {
-    const url=candidateUrl(raw,base); if(!url||seen.has(url)||out.length>=80) return;
+    const url=candidateUrl(raw,base); if(!url||seen.has(url)||out.length>=300) return;
     if (nonGet.has(url) || (!apiLike(url) && evidence==='API-looking literal')) return;
     seen.add(url); out.push({url,sourceUrl,evidence,confidence,method,verification:'unverified'});
   }
@@ -181,15 +182,16 @@ export async function parseHtml(html, url) {
   return {title:title.trim(),description,base,links,images,textPreview:stripTags(html).slice(0,100000),scripts:[...new Set(scripts)],headings:headings.map(h=>({...h,text:h.text.trim()})),structured:structured.flatMap(s=>{try{return [JSON.parse(s)];}catch{return [];}}),apiLinks};
 }
 export async function inspectPage(client, url, scanScripts=false, deepScan=false, options={}) {
-  const page=await client.get(url); let candidates=[]; const warnings=[],scannedScripts=[],scannedData=[],scannedFrames=[];
+  const page=await client.get(url); let candidates=[]; const warnings=[],scannedScripts=[],scannedData=[],scannedFrames=[],scannedStyles=[],resources=[];
   const add=rows=>{candidates=deepScan?mergeCandidates(candidates,rows):[...new Map([...candidates,...rows].reverse().map(row=>[row.url,row])).values()].reverse().slice(0,100);};
   let document=null, coverage={}; const limits=inspectorLimits(options); const max=deepScan?limits.scriptLimit:3;
   if(page.kind==='html' && page.upstreamOk) {
     document=await parseHtml(page.text,page.finalUrl); coverage=markupCoverage(page.text);
-    const origin=new URL(page.finalUrl).origin, queue=[], dataQueue=[], frameQueue=[], visited=new Set(), mapQueue=new Map(), scriptBases=new Map();
+    const origin=new URL(page.finalUrl).origin, queue=[], dataQueue=[], frameQueue=[], styleQueue=[], visited=new Set(), mapQueue=new Map(), scriptBases=new Map();
     const enqueue=(list,items)=>{for(const u of items)if(new URL(u).origin===origin&&!list.includes(u)&&list.length<150)list.push(u);};
     function collect(html,base,source,doc){
       add(doc?.apiLinks||[]);add(discoverLiterals(html,base,source));
+      if(deepScan){const found=resourceReferences(html,base,source);add(found.candidates);enqueue(styleQueue,found.styles);resources.push(...found.resources.slice(0,Math.max(0,2000-resources.length)));}
       for(const u of doc?.scripts||[])if(!scriptBases.has(u))scriptBases.set(u,base);
       enqueue(queue,doc?.scripts||[]);
       if(deepScan){const typed=publicDataLinks(html,base,source);add(typed);enqueue(dataQueue,typed.map(r=>r.url));add(deepReferences(html,base,source,'html'));for(const item of doc?.structured||[])add(jsonReferences(item,base,source));const assets=pageAssetReferences(html,base);const scripts=[...assets.scripts,...extraScriptReferences(html,base)];for(const u of scripts)if(!scriptBases.has(u))scriptBases.set(u,base);enqueue(queue,scripts);enqueue(dataQueue,assets.data);enqueue(frameQueue,assets.frames);}
@@ -211,6 +213,7 @@ export async function inspectPage(client, url, scanScripts=false, deepScan=false
     }
     if(deepScan&&scanScripts&&!rateLimited)for(const [map,ownerBase] of [...mapQueue].slice(0,limits.mapLimit)){try{const asset=await client.get(map,'script');let payload;try{payload=JSON.parse(asset.text);}catch{}if(asset.upstreamOk&&!asset.truncated&&payload)add(sourceMapCandidates(payload,ownerBase,asset.finalUrl));scannedScripts.push({url:map,status:asset.status,truncated:asset.truncated,kind:'source-map'});if([401,403,429,503].includes(asset.status)){rateLimited=true;break;}}catch(e){warnings.push(`Source map not analyzed: ${e.message}`);break;}}
     if(deepScan&&options.inspectData!==false&&!rateLimited)for(const u of dataQueue.slice(0,limits.dataLimit)){try{const asset=await client.get(u,'asset');scannedData.push({url:u,status:asset.status,truncated:asset.truncated});if([401,403,429,503].includes(asset.status))break;if(asset.upstreamOk&&asset.jsonValid){add(documentedGets(asset.jsonData,asset.finalUrl));add(jsonReferences(asset.jsonData,asset.finalUrl,asset.finalUrl));const published=candidates.find(r=>r.url===u&&r.method==='GET'&&/Explicit JSON data link|HTTP Link: published JSON alternate/.test(r.evidence));const classification=classifyAnonymousResponse(asset);Object.assign(scannedData.at(-1),{classification,shape:jsonShape(asset.jsonData)});if(published&&classification==='anonymous-json')add([{...published,verification:'observed',status:asset.status,contentType:asset.contentType,anonymousResponse:classification,shape:jsonShape(asset.jsonData)}]);}}catch(e){warnings.push(`Data asset not analyzed: ${e.message}`);break;}}
+    if(deepScan&&options.inspectStyles!==false&&!rateLimited){const seenStyles=new Set();const maxStyles=Math.min(12,Math.max(0,Number(options.styleLimit??4)||0));while(styleQueue.length&&seenStyles.size<maxStyles){const u=styleQueue.shift();if(seenStyles.has(u))continue;seenStyles.add(u);try{const css=await client.get(u,'style');scannedStyles.push({url:u,status:css.status,truncated:css.truncated});if([401,403,429,503].includes(css.status))break;if(css.upstreamOk&&/^(?:text|script)$/.test(css.kind)){const found=resourceReferences(css.text,css.finalUrl,css.finalUrl,true);add(found.candidates);enqueue(styleQueue,found.styles.filter(x=>!seenStyles.has(x)));resources.push(...found.resources.slice(0,Math.max(0,2000-resources.length)));}}catch(e){warnings.push(`Stylesheet not analyzed: ${e.message}`);break;}}}
     if(scanScripts&&queue.some(u=>!visited.has(u)))warnings.push('Script discovery reached its bounded scan budget; some scripts were not fetched.');
     coverage={...coverage,scriptsQueued:visited.size+queue.filter(u=>!visited.has(u)).length,scriptLimit:max,sourceMapsLinked:mapQueue.size,dataAssetsLinked:dataQueue.length,framesLinked:frameQueue.length};
   }else if(deepScan&&page.jsonValid){add(documentedGets(page.jsonData,page.finalUrl));add(jsonReferences(page.jsonData,page.finalUrl));}
@@ -220,7 +223,7 @@ export async function inspectPage(client, url, scanScripts=false, deepScan=false
   candidates.sort((a,b)=>(rank[a.category]??5)-(rank[b.category]??5));
   if(page.truncated)warnings.push('Initial document was truncated at the response size limit; later script tags may be missing.');
   if(document&&scanScripts){const skipped=document.scripts.filter(u=>new URL(u).origin!==new URL(page.finalUrl).origin).length;if(skipped)warnings.push(`${skipped} cross-origin script references were not fetched.`);if(!scannedScripts.length)warnings.push('No same-origin scripts were scanned. Inspect the scripts and coverage tabs for details.');}
-  return {page,document,candidates,scannedScripts,scannedData,scannedFrames,warnings,discoveryMode:deepScan?'deep-static':'literal',coverage:{...coverage,scriptsScanned:scannedScripts.filter(x=>x.kind==='script').length,mapsScanned:scannedScripts.filter(x=>x.kind==='source-map').length,dataScanned:scannedData.length,framesScanned:scannedFrames.length,browserEvents:false}};
+  return {page,document,candidates,scannedScripts,scannedData,scannedFrames,scannedStyles,resources,warnings,discoveryMode:deepScan?'deep-static':'literal',coverage:{...coverage,scriptsScanned:scannedScripts.filter(x=>x.kind==='script').length,mapsScanned:scannedScripts.filter(x=>x.kind==='source-map').length,dataScanned:scannedData.length,framesScanned:scannedFrames.length,stylesScanned:scannedStyles.length,resourceReferences:resources.length,browserEvents:false}};
 }
 const OPERATIONS=new Set(['select','count','sum','average','min','max']);
 export function compute(data, operation='select', path='') {
@@ -249,10 +252,10 @@ export async function handle(context, action) {
     const isCrawl=action==='crawl'||(action==='inspect'&&body.action==='crawl');
     const isInspect=action==='inspect'||body.action==='discover';
     client=createClient({env,ownHost,limits:isCrawl||isInspect?body:{}});
-    if(isCrawl)return reply({ok:true,version:'9.0.0',transport:'cloudflare-server-proxy',...await crawlSite(client,url.href,inspectPage,body)});
-    if(isInspect)return reply({ok:true,version:'9.0.0',transport:'cloudflare-server-proxy',...await inspectPage(client,url.href,body.scanScripts===true,body.deepScan===true,body)});
+    if(isCrawl)return reply({ok:true,version:'10.0.0',transport:'cloudflare-server-proxy',...await crawlSite(client,url.href,inspectPage,body)});
+    if(isInspect)return reply({ok:true,version:'10.0.0',transport:'cloudflare-server-proxy',...await inspectPage(client,url.href,body.scanScripts===true,body.deepScan===true,body)});
     const page=await client.get(url.href,'json'); let computation=null, computationError=null;
     if(body.operation){try {if(!page.jsonValid)throw new WebError('A complete valid JSON response is needed for calculations.');computation=compute(page.jsonData,body.operation,body.path??'');}catch(e){computationError=e.message;}}
-    return reply({ok:true,version:'9.0.0',transport:'cloudflare-server-proxy',page,anonymousResponse:classifyAnonymousResponse(page),computation,computationError});
+    return reply({ok:true,version:'10.0.0',transport:'cloudflare-server-proxy',page,anonymousResponse:classifyAnonymousResponse(page),computation,computationError});
   } catch(e){return reply({ok:false,error:e.message||'Request failed.'},e.status||400);} finally {client?.close();}
 }
